@@ -7,7 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+# Serverless can execute a Git Python task without setting __file__.
+HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
+REPO = next((d for d in (HERE, *HERE.parents) if (d / "pipeline/landing.py").is_file()), None)
+if not REPO:
+    raise RuntimeError(f"Git task could not locate project files from {HERE}")
 VOLUME = Path("/Volumes/dealhunter/bronze/bronze_files")
 STORES = {"amazon", "dream2000", "dubaiphone", "noon"}
 
@@ -165,6 +169,6 @@ def main(spark, task, run, mode):
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(REPO / "pipeline"))
     from pyspark.sql import SparkSession
     main(SparkSession.builder.getOrCreate(), *sys.argv[1:])
