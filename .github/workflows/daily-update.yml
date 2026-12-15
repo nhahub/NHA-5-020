@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: daily-price-refresh
+  group: dealhunter-raw-snapshots
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -32,29 +34,25 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install pipeline dependencies
-        run: pip install -r pipeline/requirements.txt
+      - name: Install scraping and storage dependencies
+        run: pip install -r pipeline/requirements.txt 'azure-storage-blob>=12.20,<13'
 
-      - name: Run daily price updaters & sync Databricks Bronze -> Silver -> Gold -> JSON
+      - name: Load the last complete snapshot or initial catalog
         env:
-          PYTHONUNBUFFERED: "1"
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST || secrets.DATABRICKS_WORKSPACE }}
-          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-          DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
-        run: |
-          STORES="${{ github.event.inputs.stores || 'all' }}"
-          python -u pipeline/sync_pipeline.py --stores "$STORES"
+          BLOB_SAS: ${{ secrets.AZURE_STORAGE_READ_SAS }}
+        run: python pipeline/landing.py prepare
 
-      - name: Upload Gold JSON to Azure Blob Storage
+      - name: Run daily collection
+        id: collect
         env:
-          AZURE_STORAGE_ACCOUNT: dealhunter
-          AZURE_STORAGE_SAS_TOKEN: ${{ secrets.AZURE_STORAGE_SAS_TOKEN }}
-        run: |
-          set -euo pipefail
-          : "${AZURE_STORAGE_SAS_TOKEN:?Missing Azure container SAS secret}"
-          test -s website/public/data/meta.json
-          az storage blob upload-batch \
-            --source website/public/data --pattern '*.json' \
-            --destination dealhunter --destination-path gold/data \
-            --overwrite true --content-type application/json \
-            --only-show-errors --output none
+          MODE: daily
+          STORES: ${{ inputs.stores || 'all' }}
+          MAX_NEW: ${{ inputs.max_new }}
+        run: python -u pipeline/landing.py scrape
+
+      - name: Upload raw CSV snapshot and signal Databricks
+        if: steps.collect.outputs.publish == 'true'
+        env:
+          MODE: daily
+          BLOB_SAS: ${{ secrets.AZURE_STORAGE_SAS_TOKEN }}
+        run: python pipeline/landing.py publish
