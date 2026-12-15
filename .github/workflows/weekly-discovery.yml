@@ -15,7 +15,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: weekly-product-discovery
@@ -42,7 +42,7 @@ jobs:
       - name: Discover & enrich unseen products -> Sync Databricks -> Export Gold JSON
         env:
           PYTHONUNBUFFERED: "1"
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST || secrets.DATABRICKS_WORKSPACE }}
           DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
           DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
         run: |
@@ -53,14 +53,16 @@ jobs:
           fi
           python -u pipeline/discover_new.py --stores "$STORES" $EXTRA --sync-databricks
 
-      - name: Commit refreshed Gold JSON data
+      - name: Upload Gold JSON to Azure Blob Storage
+        env:
+          AZURE_STORAGE_ACCOUNT: dealhunter
+          AZURE_STORAGE_SAS_TOKEN: ${{ secrets.AZURE_STORAGE_SAS_TOKEN }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add website/public/data/
-          if git diff --cached --quiet; then
-            echo "No new product JSON changes to commit."
-          else
-            git commit -m "feat(data): weekly new product discovery ($(date -u +'%Y-%m-%d'))"
-            git push
-          fi
+          set -euo pipefail
+          : "${AZURE_STORAGE_SAS_TOKEN:?Missing Azure container SAS secret}"
+          test -s website/public/data/meta.json
+          az storage blob upload-batch \
+            --source website/public/data --pattern '*.json' \
+            --destination dealhunter --destination-path gold/data \
+            --overwrite true --content-type application/json \
+            --only-show-errors --output none
