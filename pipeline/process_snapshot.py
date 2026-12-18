@@ -109,7 +109,33 @@ def trial_input(root, run):
     return {"batch": batch, "files": files}
 
 
+def export_preview(spark, folder):
+    from decimal import Decimal
+    from datetime import date
+    import zipfile
+    sys.path.insert(0, str(REPO / "gold_layer"))
+    import export_gold_to_json as exporter
+
+    def query(sql):
+        rows = spark.sql(sql.replace("dealhunter.gold.", "dealhunter.trial_gold.")).collect()
+        return [{k: (v.isoformat() if isinstance(v, date) else
+                     float(v) if isinstance(v, Decimal) else exporter.cast_value(v, k, ""))
+                 for k, v in row.asDict(recursive=True).items()} for row in rows]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        exporter.OUTPUT_DIR = Path(tmp) / "data"
+        exporter.export_all(query)
+        archive = Path(tmp) / "site.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+            for path in exporter.OUTPUT_DIR.rglob("*.json"):
+                z.write(path, path.relative_to(exporter.OUTPUT_DIR))
+        (folder / "site.zip").write_bytes(archive.read_bytes())
+
+
 def main(spark, task, run, mode):
+    sample = re.fullmatch(r"sample-(\d+)", mode)
+    if sample:
+        mode = "trial"
     if not run.isdigit() or mode not in ("trial", "live"):
         raise ValueError("Expected numeric job run ID and trial or live mode")
     trial = mode == "trial"
@@ -121,7 +147,13 @@ def main(spark, task, run, mode):
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {prefix}bronze")
         spark.sql(f"CREATE TABLE IF NOT EXISTS {ledger} (batch STRING, finished TIMESTAMP) USING DELTA")
         if not plan.exists():
-            if trial:
+            if sample:
+                key = "trial-" + sample[1]
+                entry = json.loads((root / key / "manifest.json").read_bytes())
+                if entry["batch"] != key:
+                    raise ValueError("Unexpected sample")
+                pending = [entry]
+            elif trial:
                 pending = [trial_input(root, run)]
             else:
                 done = {row.batch for row in spark.table(ledger).collect()}
@@ -165,6 +197,8 @@ def main(spark, task, run, mode):
         if not cards or not result.n or result.n != result.ids:
             raise ValueError("Gold quality gate failed")
         print(f"Verified {result.n} unique Gold offers and {cards} catalog cards")
+        if sample:
+            export_preview(spark, root / batch)
         spark.sql(f"INSERT INTO {ledger} VALUES ('{batch}', current_timestamp())")
 
 

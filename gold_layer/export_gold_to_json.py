@@ -22,9 +22,9 @@ from typing import Any
 
 import requests
 
-HOST = os.environ["DATABRICKS_HOST"].rstrip("/")
-TOKEN = os.environ["DATABRICKS_TOKEN"]
-WAREHOUSE_ID = os.environ["DATABRICKS_WAREHOUSE_ID"]
+HOST = os.environ.get("DATABRICKS_HOST", "").rstrip("/")
+TOKEN = os.environ.get("DATABRICKS_TOKEN", "")
+WAREHOUSE_ID = os.environ.get("DATABRICKS_WAREHOUSE_ID", "")
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "website/public/data"))
 
 HEADERS = {
@@ -140,7 +140,7 @@ def write_json(path: Path, payload: Any) -> None:
     print(f"Wrote {path} ({size_kb:.1f} KB)")
 
 
-def export_all() -> None:
+def export_all(run_query=run_query) -> None:
     print("Fetching Gold tables from Databricks...")
 
     catalog_rows = run_query("""

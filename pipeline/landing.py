@@ -14,6 +14,7 @@ FILES = {
     "dubaiphone": "dubaiphone_eg_enriched_products.csv",
     "noon": "noon_eg_enriched_products.csv",
 }
+SAMPLE = os.getenv("GITHUB_REF_NAME") == "codex/daily-sample-10" and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
 DATA = Path("work/raw")
 ROOT = "bronze/snapshots"
 LATEST = f"{ROOT}/latest.json"
@@ -68,7 +69,7 @@ def scrape():
         raise ValueError("Unknown store")
     if os.environ["MODE"] == "daily":
         from daily_price_updater import run_updates
-        summary = run_updates(DATA, stores)
+        summary = run_updates(DATA, stores, limit=10 if SAMPLE else None)
         counts = {s: summary[s]["rows_updated"] for s in stores}
         if not any(counts.values()):
             raise RuntimeError("No prices refreshed")
@@ -85,6 +86,16 @@ def scrape():
 
 
 def publish(client):
+    if SAMPLE:
+        batch = "trial-" + os.environ["GITHUB_RUN_ID"] + os.environ["GITHUB_RUN_ATTEMPT"]
+        meta = {s: validate(DATA / name) for s, name in FILES.items()}
+        for store, name in FILES.items():
+            with (DATA / name).open("rb") as fh:
+                client.upload_blob(f"bronze/trials/{batch}/{store}/{name}", fh, overwrite=True)
+        client.upload_blob(f"bronze/trials/{batch}/manifest.json",
+                           json.dumps({"batch": batch, "files": meta}).encode(), overwrite=True)
+        print("Published isolated sample", batch)
+        return
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d/%H%M%S")
     batch = f"{stamp}-{os.environ['MODE']}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     meta = {s: validate(DATA / name) for s, name in FILES.items()}
