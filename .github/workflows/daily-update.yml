@@ -1,8 +1,11 @@
 name: Daily Deal Hunter Price Refresh
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/daily-update.yml']
   schedule:
-    - cron: "0 2 * * *"   # 04:00 AM Cairo time daily
+    - cron: "0 2 * * *"   # 02:00 UTC every day
   workflow_dispatch:
     inputs:
       stores:
@@ -11,10 +14,11 @@ on:
         default: "all"
 
 permissions:
-  contents: write
+  contents: read
+  id-token: write
 
 concurrency:
-  group: daily-price-refresh
+  group: dealhunter-raw-snapshots
   cancel-in-progress: false
 
 jobs:
@@ -25,6 +29,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -32,27 +38,34 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install pipeline dependencies
-        run: pip install -r pipeline/requirements.txt
+      - name: Install scraping and storage dependencies
+        run: pip install -r pipeline/requirements.txt 'azure-storage-blob>=12.20,<13' 'azure-identity>=1.17,<2'
 
-      - name: Run daily price updaters & sync Databricks Bronze -> Silver -> Gold -> JSON
+      - uses: azure/login@v2
+        with:
+          client-id: fdf6e98b-f3a8-408d-8ca1-875850fde465
+          tenant-id: 0bc92751-071a-4e2c-a48b-633206fef374
+          allow-no-subscriptions: true
+
+      - name: Load the last complete snapshot or initial catalog
+        run: python pipeline/landing.py prepare
+
+      - name: Run daily collection
+        id: collect
         env:
-          PYTHONUNBUFFERED: "1"
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-          DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
-        run: |
-          STORES="${{ github.event.inputs.stores || 'all' }}"
-          python -u pipeline/sync_pipeline.py --stores "$STORES"
+          MODE: daily
+          STORES: ${{ inputs.stores || 'all' }}
+        run: python -u pipeline/landing.py scrape
 
-      - name: Commit refreshed Gold JSON data
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add website/public/data/
-          if git diff --cached --quiet; then
-            echo "No JSON data changes to commit."
-          else
-            git commit -m "chore(data): daily price refresh ($(date -u +'%Y-%m-%d'))"
-            git push
-          fi
+      - uses: azure/login@v2
+        if: steps.collect.outputs.publish == 'true'
+        with:
+          client-id: fdf6e98b-f3a8-408d-8ca1-875850fde465
+          tenant-id: 0bc92751-071a-4e2c-a48b-633206fef374
+          allow-no-subscriptions: true
+
+      - name: Upload raw CSV snapshot and signal Databricks
+        if: steps.collect.outputs.publish == 'true'
+        env:
+          MODE: daily
+        run: python pipeline/landing.py publish

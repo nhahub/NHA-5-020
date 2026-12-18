@@ -557,6 +557,7 @@ export const ProductDetailPage: React.FC = () => {
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span>{off.seller || t('defaultSeller')}</span>
+                        {off.scrape_date && <time dateTime={off.scrape_date}>{lang === 'ar' ? 'آخر مراجعة' : 'Last checked'} {off.scrape_date}</time>}
                         <span className="text-slate-300 dark:text-obsidian-700">•</span>
                         <span dir="ltr" className="font-medium text-slate-600 dark:text-slate-300 bidi-isolate">
                           {buildVariantLabel(off.specs, lang)}

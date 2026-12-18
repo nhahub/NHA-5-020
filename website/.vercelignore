@@ -1,0 +1,6 @@
+public/data
+dist
+node_modules
+.env*
+.vercel
+upload

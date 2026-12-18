@@ -29,7 +29,7 @@ STRICT_CURRENCY_RE = re.compile(
 )
 RSC_SENTINEL_RE = re.compile(r"^\$(?:undefined|Infinity|-Infinity|NaN|[L@SFQ][A-Za-z0-9_]*|[0-9a-fA-F]{1,4})$")
 
-SOFT_DEADLINE_MINUTES = 35  # Stops scraping cleanly so Databricks sync ALWAYS finishes before timeout
+SOFT_DEADLINE_MINUTES = 90  # Stops scraping cleanly so Databricks sync ALWAYS finishes before timeout
 
 MIN_FLOOR_EGP = {
     "Mobile Phones": 400.0,
@@ -148,7 +148,7 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 5)
                     if r.status_code == 200 and (r.text or "").strip().startswith("{"):
                         return handle, r.json()
                     if r.status_code in (403, 429):
-                        time.sleep(2.0 * attempt)
+                        return handle, None
                     elif r.status_code == 404:
                         break
                 except Exception:
@@ -202,7 +202,7 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 5)
     for idx, row in df.iterrows():
         key = (str(row["product_handle"]).lower(), str(row["variant_id"]))
         upd = updates_by_key.get(key)
-        if upd:
+        if upd and upd.get("price_after_discount") is not None:
             for col, val in upd.items():
                 df.at[idx, col] = val
             updated_rows += 1
@@ -364,7 +364,7 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 5
                     if isinstance(props, dict) and isinstance(props.get("product"), dict):
                         return handle, props
                 if r.status_code in (403, 429):
-                    time.sleep(2.5 * attempt)
+                    return handle, None
                 elif r.status_code == 404:
                     break
             except Exception:
@@ -434,7 +434,7 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 5
     for idx, row in df.iterrows():
         key = (str(row["product_handle"]).lower(), str(row["variant_id"]))
         upd = updates_by_key.get(key)
-        if upd:
+        if upd and upd.get("price_after_discount") is not None:
             for col, val in upd.items():
                 df.at[idx, col] = val
             updated_rows += 1
@@ -454,6 +454,31 @@ def _noon_api_path(link: str, sku: str) -> str:
         if f"/{sku.lower()}/p" in f"/{path.lower()}":
             return path.rstrip("/") + "/"
     return f"{sku}/p/"
+
+
+def noon_structured_offer(html, sku):
+    for script in BeautifulSoup(html, "lxml").select('script[type="application/ld+json"]'):
+        try:
+            root = json.loads(script.string or "")
+        except ValueError:
+            continue
+        nodes = root if isinstance(root, list) else [root]
+        for item in nodes:
+            if not isinstance(item, dict):
+                continue
+            if isinstance(item.get("@graph"), list):
+                nodes.extend(item["@graph"])
+            if item.get("@type") != "Product" or str(item.get("sku", "")).upper() != sku:
+                continue
+            offers = item.get("offers")
+            for offer in offers if isinstance(offers, list) else [offers]:
+                if not isinstance(offer, dict) or offer.get("priceCurrency") != "EGP":
+                    continue
+                price = clean_price(offer.get("price"))
+                stock = str(offer.get("availability", "")).split("/")[-1]
+                if price and stock in ("InStock", "OutOfStock"):
+                    return {"price": price, "is_buyable": stock == "InStock", "_source": "schema_org"}
+    return None
 
 
 def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_consec_blocks: int = 25) -> dict[str, int]:
@@ -517,6 +542,18 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
                         break
                 except Exception:
                     time.sleep(0.8 * attempt)
+        # Only accept an offer for the exact SKU from its public product page.
+        if urlparse(link).hostname == "www.noon.com" and link.startswith("https://"):
+            try:
+                page = sess.get(link, timeout=15)
+                if page.status_code == 200:
+                    product = noon_structured_offer(page.text, sku)
+                    if product:
+                        return idx, sku, "ok", product
+                elif page.status_code in (403, 429):
+                    return idx, sku, "blocked", None
+            except Exception:
+                pass
         return idx, sku, "failed", None
 
     updated, failed, blocked = 0, 0, 0
@@ -532,8 +569,9 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
                     default_code = prod.get("offer_code")
                     variants = prod.get("variants") or []
                     mv = next((v for v in variants if isinstance(v, dict) and re.sub(r"-\d+$", "", str(v.get("sku", ""))).upper() == sku), None)
-                    if mv is None and variants and isinstance(variants[0], dict):
-                        mv = variants[0]
+                    if mv is None and variants:
+                        failed += 1
+                        continue
                     offers = (mv.get("offers") if mv and isinstance(mv.get("offers"), list) else prod.get("offers")) or []
                     first = next((o for o in offers if isinstance(o, dict) and o.get("offer_code") == default_code), offers[0] if offers else None)
 
@@ -557,12 +595,15 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
                     orig = raw_p if (raw_p is not None and curr is not None and raw_p >= curr) else curr
                     orig, curr, disc, save = finalize_pricing(orig, curr)
 
+                    if curr is None:
+                        failed += 1
+                        continue
                     df.at[idx, "original_price"] = orig
                     df.at[idx, "price_after_discount"] = curr
                     df.at[idx, "discount_percent"] = disc
                     df.at[idx, "save"] = save
                     df.at[idx, "availability"] = avail
-                    df.at[idx, "price_source"] = "api_v3" if curr is not None else "unavailable"
+                    df.at[idx, "price_source"] = prod.get("_source", "api_v3")
                     if seller:
                         df.at[idx, "seller"] = seller
                     rev = prod.get("product_rating") or {}
@@ -708,6 +749,8 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
                 if r.status_code == 200 and not _amazon_is_blocked(r.text):
                     html = r.text
                     break
+                if r.status_code in (403, 429):
+                    return idx, "blocked", None
                 if r.status_code == 404:
                     return idx, "failed", None
                 time.sleep(1.5 * attempt)
@@ -806,7 +849,7 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
             futs = [ex.submit(fetch_row, t) for t in tasks]
             for n, fut in enumerate(as_completed(futs), 1):
                 idx, status, upd = fut.result()
-                if status == "ok" and isinstance(upd, dict):
+                if status == "ok" and isinstance(upd, dict) and upd.get("price_after_discount") is not None:
                     consec_blocks = 0
                     for col in ("original_price", "price_after_discount", "discount_percent", "save", "availability", "price_source"):
                         df.at[idx, col] = upd[col]
@@ -859,16 +902,25 @@ def run_updates(data_dir: Path, stores: list[str], limit: int | None = None) -> 
             log(f"[SKIP] {fpath} not found.")
             return st, {"rows_updated": 0, "skipped": 1}
         t0 = time.time()
-        res = fn(fpath, limit=limit)
+        candidate = fpath.with_suffix(".pending.csv")
+        candidate.write_bytes(fpath.read_bytes())
+        res = fn(candidate, limit=limit)
+        if res["rows_updated"]:
+            candidate.replace(fpath)
         res["elapsed_sec"] = round(time.time() - t0, 1)
         return st, res
 
     results: dict[str, dict[str, int]] = {}
     with ThreadPoolExecutor(max_workers=max(1, len(stores))) as ex:
-        futs = [ex.submit(_run_one, st) for st in stores]
+        futs = {ex.submit(_run_one, st): st for st in stores}
         for fut in as_completed(futs):
-            st, res = fut.result()
-            results[st] = res
+            try:
+                st, res = fut.result()
+                results[st] = res
+            except Exception as exc:
+                st = futs[fut]
+                log(f"::warning::{st} failed ({type(exc).__name__}); retaining previous snapshot")
+                results[st] = {"rows_updated": 0, "failed": 1}
     return results
 
 

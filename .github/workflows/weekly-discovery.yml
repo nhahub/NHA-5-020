@@ -2,7 +2,7 @@ name: Weekly New-Product Discovery
 
 on:
   schedule:
-    - cron: "0 3 * * 0"   # Every Sunday at 05:00 AM Cairo time
+    - cron: "15 6 * * 0"   # Sunday 06:15 UTC
   workflow_dispatch:
     inputs:
       stores:
@@ -15,20 +15,23 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
+  id-token: write
 
 concurrency:
-  group: weekly-product-discovery
+  group: dealhunter-raw-snapshots
   cancel-in-progress: false
 
 jobs:
   discover-new-products:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -36,31 +39,35 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install pipeline dependencies
-        run: pip install -r pipeline/requirements.txt
+      - name: Install scraping and storage dependencies
+        run: pip install -r pipeline/requirements.txt 'azure-storage-blob>=12.20,<13' 'azure-identity>=1.17,<2'
 
-      - name: Discover & enrich unseen products -> Sync Databricks -> Export Gold JSON
+      - uses: azure/login@v2
+        with:
+          client-id: fdf6e98b-f3a8-408d-8ca1-875850fde465
+          tenant-id: 0bc92751-071a-4e2c-a48b-633206fef374
+          allow-no-subscriptions: true
+
+      - name: Load the last complete snapshot or initial catalog
+        run: python pipeline/landing.py prepare
+
+      - name: Run weekly collection
+        id: collect
         env:
-          PYTHONUNBUFFERED: "1"
-          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
-          DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
-        run: |
-          STORES="${{ github.event.inputs.stores || 'all' }}"
-          EXTRA=""
-          if [ -n "${{ github.event.inputs.max_new }}" ]; then
-            EXTRA="--max-new ${{ github.event.inputs.max_new }}"
-          fi
-          python -u pipeline/discover_new.py --stores "$STORES" $EXTRA --sync-databricks
+          MODE: weekly
+          STORES: ${{ inputs.stores || 'all' }}
+          MAX_NEW: ${{ inputs.max_new }}
+        run: python -u pipeline/landing.py scrape
 
-      - name: Commit refreshed Gold JSON data
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add website/public/data/
-          if git diff --cached --quiet; then
-            echo "No new product JSON changes to commit."
-          else
-            git commit -m "feat(data): weekly new product discovery ($(date -u +'%Y-%m-%d'))"
-            git push
-          fi
+      - uses: azure/login@v2
+        if: steps.collect.outputs.publish == 'true'
+        with:
+          client-id: fdf6e98b-f3a8-408d-8ca1-875850fde465
+          tenant-id: 0bc92751-071a-4e2c-a48b-633206fef374
+          allow-no-subscriptions: true
+
+      - name: Upload raw CSV snapshot and signal Databricks
+        if: steps.collect.outputs.publish == 'true'
+        env:
+          MODE: weekly
+        run: python pipeline/landing.py publish

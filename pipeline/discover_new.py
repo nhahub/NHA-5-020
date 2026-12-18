@@ -259,7 +259,7 @@ def discover_and_enrich_dream2000(csv_path: Path, max_pages: int | None, max_new
             seen_cat = set()
             page = 1
             while True:
-                if max_pages and page > max_pages:
+                if page > (max_pages or 200):
                     break
                 url = tgt["url"] if page == 1 else set_query_param(tgt["url"], "page", str(page))
                 r = sess.get(url, headers=headers, timeout=20)
@@ -277,23 +277,25 @@ def discover_and_enrich_dream2000(csv_path: Path, max_pages: int | None, max_new
                         if h not in seen_cat:
                             seen_cat.add(h)
                             page_handles.append(h)
-                            if h not in known and h not in discovered:
+                            if h not in discovered:
                                 discovered[h] = {"category": tgt["category"], "subcategory": tgt["subcategory"]}
                 if not page_handles or not soup.select_one('a[rel="next"], a[aria-label*="Next" i]'):
                     break
                 page += 1
                 time.sleep(random.uniform(0.4, 0.9))
 
-        new_items = list(discovered.items())[:max_new] if max_new else list(discovered.items())
-        print(f"[Dream 2000] Discovered {len(discovered)} new products (enriching {len(new_items)}).")
+        new_items = sorted(discovered.items(), key=lambda pair: pair[0] in known)[:max_new]
+        print(f"[Dream 2000] Discovered {len(discovered)} product handles (checking {len(new_items)}).")
         if not new_items:
-            return 0
+            raise RuntimeError("No product handles found; check store access")
 
         new_rows = []
         s_date, s_time = now_stamp()
         for handle, meta in new_items:
             time.sleep(random.uniform(0.35, 0.8))
             rj = sess.get(f"https://dream2000.com/en/products/{handle}.js", headers={"accept": "application/json"}, timeout=18)
+            if rj.status_code in (403, 429):
+                break
             if rj.status_code != 200 or not (rj.text or "").strip().startswith("{"):
                 continue
             prod = rj.json()
@@ -348,10 +350,10 @@ def discover_and_enrich_dream2000(csv_path: Path, max_pages: int | None, max_new
 
         if new_rows:
             out = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-            out = out.drop_duplicates(subset=["product_handle", "variant_id"], keep="last").reindex(columns=SHOP_32_COLS)
+            out = out.drop_duplicates(subset=["product_handle", "variant_id"], keep="first").reindex(columns=SHOP_32_COLS)
             out.to_csv(csv_path, index=False, encoding="utf-8-sig")
-            print(f"[Dream 2000] Appended {len(new_rows)} new variant rows -> total {len(out)}.")
-        return len(new_rows)
+            print(f"[Dream 2000] Appended {len(out)-len(df)} new variant rows -> total {len(out)}.")
+        return len(out) - len(df) if new_rows else 0
     finally:
         sess.close()
 
@@ -381,7 +383,7 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
             page = 1
             mode = "path"
             while True:
-                if max_pages and page > max_pages:
+                if page > (max_pages or 200):
                     break
                 r = sess.get(_dp_build_page_url(tgt["url"], page, mode), headers=headers, timeout=22)
                 if r.status_code != 200:
@@ -397,7 +399,7 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
                         if h not in seen_cat:
                             seen_cat.add(h)
                             added += 1
-                            if h not in known and h not in discovered:
+                            if h not in discovered:
                                 discovered[h] = {"category": tgt["category"], "subcategory": tgt["subcategory"]}
                 if added == 0:
                     if page == 2 and mode == "path":
@@ -407,16 +409,18 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
                 page += 1
                 time.sleep(random.uniform(0.25, 0.55))
 
-        new_items = list(discovered.items())[:max_new] if max_new else list(discovered.items())
-        print(f"[Dubai Phone] Discovered {len(discovered)} new products (enriching {len(new_items)}).")
+        new_items = sorted(discovered.items(), key=lambda pair: pair[0] in known)[:max_new]
+        print(f"[Dubai Phone] Discovered {len(discovered)} product handles (checking {len(new_items)}).")
         if not new_items:
-            return 0
+            raise RuntimeError("No product handles found; check store access")
 
         new_rows = []
         s_date, s_time = now_stamp()
         for handle, meta in new_items:
             time.sleep(random.uniform(0.35, 0.75))
             r = sess.get(f"https://www.dubaiphone.net/en/shop/{handle}", headers=headers, timeout=22)
+            if r.status_code in (403, 429):
+                break
             if r.status_code != 200:
                 continue
             props = _extract_dubaiphone_rsc(r.text)
@@ -506,10 +510,10 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
 
         if new_rows:
             out = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-            out = out.drop_duplicates(subset=["product_handle", "variant_id"], keep="last").reindex(columns=SHOP_32_COLS)
+            out = out.drop_duplicates(subset=["product_handle", "variant_id"], keep="first").reindex(columns=SHOP_32_COLS)
             out.to_csv(csv_path, index=False, encoding="utf-8-sig")
-            print(f"[Dubai Phone] Appended {len(new_rows)} new variant rows -> total {len(out)}.")
-        return len(new_rows)
+            print(f"[Dubai Phone] Appended {len(out)-len(df)} new variant rows -> total {len(out)}.")
+        return len(out) - len(df) if new_rows else 0
     finally:
         sess.close()
 
@@ -538,7 +542,7 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                 rel_path = rel_path[len("egypt-en/") :]
             page = 1
             while True:
-                if max_pages and page > max_pages:
+                if page > (max_pages or 200):
                     break
                 api_url = set_query_param(f"https://www.noon.com/_svc/catalog/api/v3/u/{rel_path}?{p.query}", "page", str(page))
                 r = sess.get(api_url, headers=headers, timeout=18)
@@ -556,7 +560,7 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                         continue
                     sku = re.sub(r"-\d+$", "", str(h.get("sku") or "").strip()).upper()
                     slug = str(h.get("url") or "").strip("/")
-                    if sku and sku not in known and sku not in discovered:
+                    if sku and sku not in discovered:
                         discovered[sku] = {
                             "category": tgt["category"],
                             "subcategory": tgt["subcategory"],
@@ -568,12 +572,13 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                 page += 1
                 time.sleep(random.uniform(0.4, 0.85))
 
-        seed_items = list(discovered.items())[:max_new] if max_new else list(discovered.items())
-        print(f"[Noon] Discovered {len(discovered)} new SKUs (enriching {len(seed_items)} + unseen variants).")
+        seed_items = sorted(discovered.items(), key=lambda pair: pair[0] in known)[:max_new]
+        print(f"[Noon] Discovered {len(discovered)} listed SKUs (checking {len(seed_items)} + unseen variants).")
         if not seed_items:
-            return 0
+            raise RuntimeError("No catalog items found; check store access")
 
-        queue = deque((sku, meta, sku, False) for sku, meta in seed_items)
+        parents = dict(zip(df.sku, df.parent_sku.fillna(df.sku)))
+        queue = deque((sku, meta, parents.get(sku, sku), False) for sku, meta in seed_items)
         seen_enrich = set(known) | {sku for sku, _ in seed_items}
         new_rows = []
         s_date, s_time = now_stamp()
@@ -628,7 +633,7 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                     osku = re.sub(r"-\d+$", "", str(opt.get("sku") or "").strip()).upper()
                     if osku == sku and gname and opt.get("name"):
                         selected_attrs[gname] = clean_text(opt["name"])
-                    elif not is_var and osku and osku not in seen_enrich:
+                    elif osku and osku not in seen_enrich:
                         seen_enrich.add(osku)
                         oslug = str(opt.get("url") or "").strip("/")
                         queue.append((osku, {**meta, "link": f"https://www.noon.com/egypt-en/{oslug}/{osku}/p/"}, parent_sku, True))
@@ -641,6 +646,8 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
             rate = round(float(rev["value"]), 2) if isinstance(rev, dict) and rev.get("value") else None
             num_rates = parse_count(rev.get("count")) if isinstance(rev, dict) else None
 
+            if sku in known:
+                continue
             new_rows.append({
                 "source": "Noon", "category": meta["category"], "subcategory": meta["subcategory"],
                 "parent_sku": parent_sku, "sku": sku, "is_variant": is_var, "brand": brand, "name": name,
@@ -657,10 +664,10 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
 
         if new_rows:
             out = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-            out = out.drop_duplicates(subset=["sku"], keep="last").reindex(columns=NOON_29_COLS)
+            out = out.drop_duplicates(subset=["sku"], keep="first").reindex(columns=NOON_29_COLS)
             out.to_csv(csv_path, index=False, encoding="utf-8-sig")
-            print(f"[Noon] Appended {len(new_rows)} new SKU rows -> total {len(out)}.")
-        return len(new_rows)
+            print(f"[Noon] Appended {len(out)-len(df)} new SKU rows -> total {len(out)}.")
+        return len(out) - len(df) if new_rows else 0
     finally:
         sess.close()
 
@@ -698,7 +705,7 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
             next_url = tgt["url"]
             page = 1
             while next_url:
-                if max_pages and page > max_pages:
+                if page > (max_pages or 200):
                     break
                 r = sess.get(next_url, headers=headers, timeout=20)
                 if r.status_code != 200 or "validatecaptcha" in (r.text or "").lower():
@@ -710,19 +717,20 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
                     if card.select_one(".puis-sponsored-label-text, .s-sponsored-label-info-icon"):
                         continue
                     asin = (card.get("data-asin") or "").strip().upper()
-                    if re.fullmatch(r"[A-Z0-9]{10}", asin) and asin not in known and asin not in discovered:
+                    if re.fullmatch(r"[A-Z0-9]{10}", asin) and asin not in discovered:
                         discovered[asin] = {"category": tgt["category"], "subcategory": tgt["subcategory"]}
                 nxt = soup.select_one("a.s-pagination-next:not(.s-pagination-disabled)")
                 next_url = urljoin("https://www.amazon.eg", nxt["href"]) if (nxt and nxt.get("href")) else None
                 page += 1
                 time.sleep(random.uniform(1.0, 2.0))
 
-        seed_items = list(discovered.items())[:max_new] if max_new else list(discovered.items())
-        print(f"[Amazon] Discovered {len(discovered)} new ASINs (enriching {len(seed_items)} + unseen variants).")
+        seed_items = sorted(discovered.items(), key=lambda pair: pair[0] in known)[:max_new]
+        print(f"[Amazon] Discovered {len(discovered)} listed ASINs (checking {len(seed_items)} + unseen variants).")
         if not seed_items:
-            return 0
+            raise RuntimeError("No catalog items found; check store access")
 
-        queue = deque((asin, meta, asin, False) for asin, meta in seed_items)
+        parents = dict(zip(df.asin, df.parent_asin.fillna(df.asin)))
+        queue = deque((asin, meta, parents.get(asin, asin), False) for asin, meta in seed_items)
         seen_enrich = set(known) | {a for a, _ in seed_items}
         new_rows = []
         s_date, s_time = now_stamp()
@@ -817,11 +825,11 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
                 if ov_kv:
                     other_s["Product Overview"] = ov_kv
 
-            # Variant discovery (expand unseen siblings for newly discovered seeds)
-            if not is_var:
+            # Expand siblings even when the parent was previously collected.
+            if "dimensionValuesDisplayData" in html:
                 dim_map = extract_json_after_key(html, "dimensionValuesDisplayData") or {}
                 if isinstance(dim_map, dict):
-                    for v_asin in list(dim_map.keys())[:25]:
+                    for v_asin in dim_map.keys():
                         va = str(v_asin).upper()
                         if re.fullmatch(r"[A-Z0-9]{10}", va) and va not in seen_enrich:
                             seen_enrich.add(va)
@@ -836,6 +844,8 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
             num_rates = parse_count(rev_el.get_text(strip=True)) if rev_el else None
             color = add_d.get("Color") or add_d.get("Colour") or item_d.get("Color") or ""
 
+            if asin in known:
+                continue
             new_rows.append({
                 "source": "Amazon", "category": meta["category"], "subcategory": meta["subcategory"],
                 "parent_asin": parent_asin, "asin": asin, "is_variant": is_var, "name": name,
@@ -852,10 +862,10 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
 
         if new_rows:
             out = pd.concat([df, pd.DataFrame(new_rows)], ignore_index=True)
-            out = out.drop_duplicates(subset=["asin"], keep="last").reindex(columns=AMAZON_29_COLS)
+            out = out.drop_duplicates(subset=["asin"], keep="first").reindex(columns=AMAZON_29_COLS)
             out.to_csv(csv_path, index=False, encoding="utf-8-sig")
-            print(f"[Amazon] Appended {len(new_rows)} new ASIN rows -> total {len(out)}.")
-        return len(new_rows)
+            print(f"[Amazon] Appended {len(out)-len(df)} new ASIN rows -> total {len(out)}.")
+        return len(out) - len(df) if new_rows else 0
     finally:
         sess.close()
 

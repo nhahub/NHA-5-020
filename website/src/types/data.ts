@@ -20,6 +20,13 @@ export interface CategoryMeta {
 }
 
 export interface MetaData {
+  sample?: {
+    date: string;
+    before: string;
+    checked: number;
+    changed: number;
+    items: (OfferItem & { previous: number | null })[];
+  };
   generated_at_utc: string;
   total_products: number;
   total_offers: number;

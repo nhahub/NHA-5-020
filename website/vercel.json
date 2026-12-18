@@ -1,0 +1,1 @@
+{"framework":"vite","rewrites":[{"source":"/data/:path*","destination":"/api/index?file=:path*"}]}

@@ -146,6 +146,33 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
+      {meta?.sample && (
+        <section className="dh-container" id="price-check">
+          <h2 className="font-bold text-xl sm:text-2xl">{lang === 'ar' ? 'آخر مراجعة للأسعار' : 'Latest price check'}</h2>
+          <p className="mt-1 mb-5 text-sm text-slate-600 dark:text-slate-300">
+            {lang === 'ar'
+              ? `راجعنا ${meta.sample.checked} عرضًا يوم ${meta.sample.date}. تغيّر سعر ${meta.sample.changed} منها مقارنة بنسخة ${meta.sample.before}. باقي الكتالوج يحتفظ بآخر أسعار مسجّلة.`
+              : `${meta.sample.checked} offers checked on ${meta.sample.date} · ${meta.sample.changed} prices changed since the ${meta.sample.before} snapshot. Other offers retain their last recorded prices.`}
+          </p>
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {meta.sample.items.map(item => (
+              <Link key={item.full_id} to={`/product/${item.category_slug}/${encodeURIComponent(item.id_part_1)}`}
+                className="flex items-center gap-4 p-4 rounded-xl border border-slate-200 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 hover:border-brand-500">
+                <ProductImage src={item.image_link} alt={item.name} categorySlug={item.category_slug} className="w-20 h-24 shrink-0" />
+                <div className="min-w-0 space-y-2">
+                  <div className="text-xs text-slate-500 dark:text-slate-300">{item.store} · {item.is_in_stock ? (lang === 'ar' ? 'متاح' : 'In stock') : (lang === 'ar' ? 'غير متاح' : 'Out of stock')}</div>
+                  <div dir="auto" className="font-semibold text-sm line-clamp-2">{item.name}</div>
+                  <div className="flex gap-2 items-baseline flex-wrap">
+                    <b>{formatPrice(item.effective_price, lang)}</b>
+                    {item.previous != null && item.previous !== item.effective_price && <del className="text-xs text-slate-500 dark:text-slate-400">{formatPrice(item.previous, lang)}</del>}
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Category Showcase Grid */}
       <section className="dh-container">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-5">
