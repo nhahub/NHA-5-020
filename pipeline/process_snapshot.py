@@ -52,8 +52,8 @@ def statements(layer, trial):
             continue
         if not sql.upper().startswith(("USE ", "CREATE ", "ALTER ", "MERGE ")):
             raise ValueError(f"Unexpected statement {sql[:80]}")
-        if trial:
-            sql = re.sub(r"(?i)(dealhunter\.|USE SCHEMA )(silver|gold)\b", r"\1trial_\2", sql)
+        scope = "trial_" if trial else "live_"
+        sql = re.sub(r"(?i)(dealhunter\.|USE SCHEMA )(silver|gold)\b", rf"\1{scope}\2", sql)
         yield sql
 
 
@@ -141,7 +141,9 @@ def main(spark, task, run, mode):
         raise ValueError("Expected numeric job run ID and trial or live mode")
     trial = mode == "trial"
     root = VOLUME / ("trials" if trial else "snapshots")
-    prefix = "dealhunter.trial_" if trial else "dealhunter."
+    # The legacy bronze schema points at another project's storage.
+    # Keep all managed production tables on Deal Hunter's catalog storage.
+    prefix = "dealhunter.trial_" if trial else "dealhunter.live_"
     ledger = prefix + "bronze.completed_batches"
     plan = root / "runs" / f"{run}.json"
     if task == "ingest":
