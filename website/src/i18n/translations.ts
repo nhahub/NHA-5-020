@@ -215,16 +215,16 @@ export const UI_STRINGS = {
     stage3Title: '3. Gold Entity Resolution',
     stage3Desc:
       'Cross-store deterministic & fuzzy SKU matching links identical configurations across retailers, computes Deal Scores, market spreads, and historical price series.',
-    stage4Title: '4. GitHub Actions → Static Edge',
+    stage4Title: '4. Flask on Vercel',
     stage4Desc:
-      'Scheduled workflows export compact Gold JSON slices directly to GitHub Pages, delivering instant client-side search and zero-cost global hosting.',
+      'Flask reads the latest validated Gold export from Azure Blob Storage. If a store does not return a price, we keep its last confirmed price.',
     storesCoveredTitle: 'Monitored Egyptian Retailers',
     teamSectionTitle: 'Meet the DEPI Graduation Team',
     teamSectionSubtitle:
       'Built collaboratively as one team — all five members contributed side by side across every stage of scraping, the Databricks Medallion Lakehouse, analytics, and platform engineering.',
     teamUnifiedTag: 'DEPI Data Engineering Team',
     teamPlaceholderHint: 'Profile details coming soon',
-    footerBuiltWith: 'DEPI Graduation Project • Powered by Databricks Medallion Lakehouse & GitHub Pages.',
+    footerBuiltWith: 'DEPI Graduation Project • Powered by Databricks Medallion Lakehouse & Vercel.',
     footerDisclaimer: 'Prices and stock availability change frequently. Always verify final checkout price on the retailer site.',
   },
   ar: {
@@ -385,16 +385,16 @@ export const UI_STRINGS = {
     stage3Title: '3. الطبقة الذهبية ومطابقة المنتجات',
     stage3Desc:
       'خوارزميات مطابقة تربط نفس الإصدار عبر المتاجر المختلفة، وتحسب نقاط قوة العرض وفوارق الأسعار والسجل التاريخي اليومي (Gold).',
-    stage4Title: '4. النشر اليومي عبر GitHub Actions',
+    stage4Title: '4. تحديث الموقع عبر Flask وVercel',
     stage4Desc:
-      'تُصدّر ملفات JSON المدمجة تلقائياً إلى GitHub Pages لتوفير بحث فوري وتصفح سريع بدون خوادم خلفية مكلفة.',
+      'يقرأ Flask أحدث بيانات Gold المعتمدة من Azure Blob Storage. إذا تعذّر الحصول على سعر جديد من متجر، نعرض آخر سعر مؤكد.',
     storesCoveredTitle: 'المتاجر المصرية المشمولة بالرصد',
     teamSectionTitle: 'فريق مشروع التخرج — مبادرة رواد مصر الرقمية (DEPI)',
     teamSectionSubtitle:
       'بُني المشروع بروح الفريق الواحد؛ حيث شارك جميع الأعضاء الخمسة معاً جنباً إلى جنب في كافة مراحل استخراج البيانات وبحيرة بيانات Databricks والتحليلات وتطوير المنصة دون تقسيم معزول للأدوار.',
     teamUnifiedTag: 'فريق هندسة البيانات — DEPI',
     teamPlaceholderHint: 'سيتم إضافة البيانات قريباً',
-    footerBuiltWith: 'مشروع تخرج مبادرة رواد مصر الرقمية (DEPI) • مدعوم بـ Databricks و GitHub Pages.',
+    footerBuiltWith: 'مشروع تخرج مبادرة رواد مصر الرقمية (DEPI) • مدعوم بـ Databricks و Vercel.',
     footerDisclaimer: 'تتغير الأسعار وحالة التوفر باستمرار؛ يُرجى دائماً التحقق من السعر النهائي في صفحة المتجر قبل الشراء.',
   },
 } as const;
