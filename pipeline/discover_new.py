@@ -386,6 +386,8 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
                 if page > (max_pages or 200):
                     break
                 r = sess.get(_dp_build_page_url(tgt["url"], page, mode), headers=headers, timeout=22)
+                if r.status_code in (403, 429):
+                    raise RuntimeError(f"Dubai Phone HTTP {r.status_code}")
                 if r.status_code != 200:
                     break
                 soup = BeautifulSoup(r.text, "lxml")

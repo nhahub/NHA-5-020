@@ -9,6 +9,17 @@ import landing
 
 
 class PipelineTests(unittest.TestCase):
+    def test_dubai_stops_on_rate_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "dp.csv"
+            path.write_text("product_handle,variant_id,price_after_discount\na,1,100\nb,2,200\n")
+            with patch.object(daily.cffi_requests, "Session") as session, patch.object(daily.time, "sleep"):
+                session.return_value.get.return_value.status_code = 429
+                result = daily.update_dubaiphone(path)
+                self.assertEqual(result["rows_updated"], 0)
+                session.return_value.get.assert_called_once()
+            self.assertEqual(pd.read_csv(path).price_after_discount.tolist(), [100, 200])
+
     def test_failed_store_does_not_publish_partial_data(self):
         def broken(path, limit):
             path.write_text("partial")

@@ -328,7 +328,7 @@ def _dp_parse_price(entry: Any, fallback_obj: Any = None):
     return finalize_pricing(orig, curr)
 
 
-def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 5) -> dict[str, int]:
+def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"variant_id": str, "sku": str, "parent_sku": str, "barcode": str})
     handles = df["product_handle"].dropna().astype(str).str.lower().unique().tolist()
     if limit:
@@ -352,8 +352,13 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 5
                 sessions.append(s)
         return tl.s
 
+    stop = threading.Event()
+    deadline = time.monotonic() + SOFT_DEADLINE_MINUTES * 60
+
     def fetch_handle(handle: str):
-        time.sleep(random.uniform(0.15, 0.40))
+        if stop.is_set() or time.monotonic() >= deadline:
+            return handle, None
+        time.sleep(1.5)
         sess = get_sess()
         url = f"https://www.dubaiphone.net/en/shop/{handle}"
         for attempt in range(1, 3):
@@ -364,6 +369,8 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 5
                     if isinstance(props, dict) and isinstance(props.get("product"), dict):
                         return handle, props
                 if r.status_code in (403, 429):
+                    stop.set()
+                    log(f"::warning::Dubai Phone returned HTTP {r.status_code}. Stopping until next run.")
                     return handle, None
                 elif r.status_code == 404:
                     break
