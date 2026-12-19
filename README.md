@@ -23,7 +23,7 @@
 **4 Marketplaces** &nbsp; | &nbsp; **8 Product Categories** &nbsp; | &nbsp; **Medallion Architecture** &nbsp; | &nbsp; **Cloud Data Platform**
 
 <h1 align="center">
-  <a href="https://turtle0shell.github.io/NHA-5-020/#/">
+  <a href="https://dealhunter-eg.vercel.app/">
     Live Demo
   </a>
 </h1>
