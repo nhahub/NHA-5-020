@@ -9,6 +9,40 @@ import landing
 
 
 class PipelineTests(unittest.TestCase):
+    def test_merchant_price_matches_exact_variant_only(self):
+        from merchant import apply_feed
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dp.csv"
+            path.write_text("variant_id,scrape_date,scrape_time,original_price,price_after_discount,save,discount_percent\n1,,,100,100,0,0\n2,,,100,100,0,0\n")
+            feed = Path(tmp) / "prices.csv"
+            feed.write_text("id,currency,price,original_price,checked_at\n1,EGP,80,100,2026-12-19T07:00:00Z\n2,EGP,90,100,2026-12-16T08:00:00Z\n")
+            now = datetime(2026,12,19,8,tzinfo=timezone.utc)
+            self.assertEqual(apply_feed(path, "dubaiphone", feed, now), 1)
+            self.assertEqual(apply_feed(path, "dubaiphone", feed, now), 0)
+            self.assertEqual(pd.read_csv(path).price_after_discount.tolist(), [80, 100])
+
+    def test_stale_rows_first(self):
+        df = pd.DataFrame({"scrape_date": ["2020-04-01", daily.now_stamp()[0], "2019-01-01", ""],
+                           "scrape_time": ["04:00:00", daily.now_stamp()[1], "01:00:00", ""]})
+        with patch.dict(daily.os.environ, DH_SWEEP="1"):
+            self.assertEqual(daily.due_indices(df), [3, 2, 0])
+
+    def test_checkpoint_and_daily_publication(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(landing, "DATA", Path(tmp)), patch.dict(
+            daily.os.environ, DH_STAGE_ONLY="true", MODE="daily", GITHUB_RUN_ID="5", GITHUB_RUN_ATTEMPT="1"):
+            for name in landing.FILES.values():
+                (Path(tmp) / name).write_text("id,price\n1,2\n")
+            blob = Mock()
+            landing.publish(blob)
+            self.assertEqual(blob.upload_blob.call_count, 5)
+            self.assertTrue(daily.json.loads(blob.upload_blob.call_args.args[1])["pending"])
+            blob.reset_mock()
+            daily.os.environ["DH_STAGE_ONLY"] = "false"
+            landing.publish(blob)
+            self.assertIn("/ready/", blob.upload_blob.call_args_list[-2].args[0])
+            self.assertFalse(daily.json.loads(blob.upload_blob.call_args.args[1])["pending"])
+
     def test_dubai_stops_on_rate_limit(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "dp.csv"

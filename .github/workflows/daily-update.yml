@@ -5,7 +5,8 @@ on:
     branches: [main]
     paths: ['.github/workflows/daily-update.yml']
   schedule:
-    - cron: "0 2 * * *"   # 02:00 UTC every day
+    - cron: "17 2 * * *"   # Daily publication
+    - cron: "17 8,14,20 * * *"   # Save partial progress only
   workflow_dispatch:
     inputs:
       stores:
@@ -25,6 +26,9 @@ jobs:
   refresh-prices:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      DH_SWEEP: "1"
+      DH_STAGE_ONLY: ${{ github.event.schedule == '17 8,14,20 * * *' || github.event_name == 'push' }}
 
     steps:
       - name: Checkout repository

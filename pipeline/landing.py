@@ -41,6 +41,23 @@ def storage():
                            credential=AzureCliCredential())
 
 
+def coverage(path, now=None):
+    from datetime import timedelta
+    now = now or datetime.now(timezone.utc)
+    total = fresh = 0
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        csv.field_size_limit(16_000_000)
+        for row in csv.DictReader(fh):
+            total += 1
+            try:
+                checked = datetime.fromisoformat(row["scrape_date"] + "T" + row["scrape_time"] + "+00:00")
+                if now - timedelta(hours=24) < checked <= now and float(row["price_after_discount"]) > 0:
+                    fresh += 1
+            except (KeyError, ValueError, TypeError):
+                continue
+    return fresh, total
+
+
 def prepare(client):
     from azure.core.exceptions import ResourceNotFoundError
     DATA.mkdir(parents=True, exist_ok=True)
@@ -50,6 +67,7 @@ def prepare(client):
         if exc.error_code != "BlobNotFound":
             raise
         last = None
+    (DATA / "prior.json").write_text(json.dumps(last or {}))
     for store, name in FILES.items():
         path = DATA / name
         if last is None:
@@ -60,6 +78,12 @@ def prepare(client):
         metadata = validate(path)
         if last and metadata != last["files"][store]:
             raise ValueError(f"Corrupt snapshot: {store}")
+        if os.getenv("DH_SWEEP"):
+            try:
+                feed = client.download_blob(f"{ROOT}/feeds/{store}.csv").readall()
+                (DATA / f"{store}.feed").write_bytes(feed)
+            except ResourceNotFoundError:
+                pass
 
 
 def scrape():
@@ -69,10 +93,24 @@ def scrape():
         raise ValueError("Unknown store")
     if os.environ["MODE"] == "daily":
         from daily_price_updater import run_updates
+        from merchant import apply_feed
+        imported = {}
+        for store in stores:
+            feed = DATA / f"{store}.feed"
+            if feed.exists():
+                try:
+                    imported[store] = apply_feed(DATA / FILES[store], store, feed, datetime.now(timezone.utc))
+                except (ValueError, KeyError, csv.Error):
+                    print(f"::warning::{store}: invalid merchant file, keeping previous prices")
         summary = run_updates(DATA, stores)
-        counts = {s: summary[s]["rows_updated"] for s in stores}
-        if not any(counts.values()):
-            raise RuntimeError("No prices refreshed")
+        counts = {s: summary[s]["rows_updated"] + imported.get(s, 0) for s in stores}
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            print("Store | Checked within 24h | Total | Stale\n---|---|---|---", file=report)
+            for store, name in FILES.items():
+                fresh, total = coverage(DATA / name)
+                print(f"{store} | {fresh} | {total} | {total-fresh}", file=report)
+                if fresh < total:
+                    print(f"::warning::{store}: {total-fresh}/{total} offers older than 24h")
     else:
         from discover_new import STORE_RUNNERS
         cap = int(os.environ.get("MAX_NEW") or 0)
@@ -110,7 +148,16 @@ def scrape():
         for store, n in counts.items():
             print(f"{store} | {max(0,n)}", file=report)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print(f"publish={str(any(n > 0 for n in counts.values())).lower()}", file=out)
+        changed = any(n > 0 for n in counts.values())
+        pending = json.loads((DATA / "prior.json").read_text()).get("pending", False)
+        flush = not stage_only() and pending
+        print(f"publish={str(changed or flush).lower()}", file=out)
+        if not changed and os.environ["MODE"] == "daily" and not flush:
+            print("::warning::No new prices in this sweep. Previous snapshot retained.")
+
+
+def stage_only():
+    return os.environ.get("DH_STAGE_ONLY", "false").lower() == "true"
 
 
 def publish(client):
@@ -120,9 +167,13 @@ def publish(client):
     for store, name in FILES.items():
         with (DATA / name).open("rb") as fh:
             client.upload_blob(f"{ROOT}/{batch}/{store}/{name}", fh, overwrite=True)
-    manifest = json.dumps({"batch": batch, "files": meta}).encode()
-    client.upload_blob(LATEST, manifest, overwrite=True)
+    manifest = json.dumps({"batch": batch, "files": meta, "pending": stage_only()}).encode()
+    if stage_only():
+        client.upload_blob(LATEST, manifest, overwrite=True)
+        print(f"Checkpoint saved {batch}")
+        return
     client.upload_blob(f"{ROOT}/ready/{batch.replace('/', '_')}.json", manifest, overwrite=True)
+    client.upload_blob(LATEST, manifest, overwrite=True)
     print(f"Published {batch}")
 
 

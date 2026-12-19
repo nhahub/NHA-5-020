@@ -1,18 +1,19 @@
 """
 Unified fast parallel daily price/stock/seller updater for Deal Hunter (all 4 stores).
-Uses curl_cffi with cached static specs + safe upsert + circuit-breakers + 35-min soft deadline.
+Uses curl_cffi with cached static specs + safe upsert + circuit-breakers + per-store time limits.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import random
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -59,7 +60,7 @@ def log(msg: str) -> None:
 
 
 def now_stamp() -> tuple[str, str]:
-    now = datetime.now()
+    now = datetime.now(timezone.utc)
     return now.strftime("%Y-%m-%d"), now.strftime("%H:%M:%S")
 
 
@@ -113,9 +114,32 @@ def parse_count(val: Any) -> int | None:
 
 
 # ==================== 1. DREAM 2000 (Shopify .js) ====================
-def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 5) -> dict[str, int]:
+def due_indices(df, limit=None):
+    """Skip recently confirmed rows on catch-up sweeps, without rearranging the CSV."""
+    if not {"scrape_date", "scrape_time"} <= set(df) or not os.getenv("DH_SWEEP"):
+        return df.index.tolist()[:limit]
+    stamp = pd.to_datetime(df.scrape_date.fillna("").astype(str) + " " +
+                           df.scrape_time.fillna("").astype(str), errors="coerce", utc=True)
+    now = datetime.now(timezone.utc)
+    due = stamp[stamp.isna() | (stamp <= now - timedelta(hours=18)) | (stamp > now)]
+    # Rotate equal-age failures so a blocked prefix cannot starve later products.
+    order = due.sample(frac=1, random_state=int(os.getenv("GITHUB_RUN_ID", "0")) % (2**32))
+    ordered = order.sort_values(kind="stable", na_position="first").index.tolist()
+    # Interleave the oldest rows with a shuffled remainder on every sweep.
+    oldest = ordered[:len(ordered)//2]
+    rest = [idx for idx in order.index if idx not in set_old] if (set_old := set(oldest)) else ordered
+    if len(ordered) < 20:
+        return ordered[:limit]
+    return ([idx for pair in zip(oldest, rest) for idx in pair] + rest[len(oldest):])[:limit]
+
+
+def eligible_handles(df, limit):
+    return df.loc[due_indices(df), "product_handle"].dropna().astype(str).str.lower().unique().tolist()[:limit]
+
+
+def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"variant_id": str, "sku": str, "parent_sku": str, "barcode": str})
-    handles = df["product_handle"].dropna().astype(str).str.lower().unique().tolist()
+    handles = eligible_handles(df, limit)
     if limit:
         handles = handles[:limit]
 
@@ -138,8 +162,13 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 5)
                 sessions.append(s)
         return tl.s
 
+    stop = threading.Event()
+    deadline = time.monotonic() + SOFT_DEADLINE_MINUTES * 60
+
     def fetch_handle(handle: str):
-        time.sleep(random.uniform(0.15, 0.40))
+        if stop.is_set() or time.monotonic() >= deadline:
+            return handle, None
+        time.sleep(1.5)
         sess = get_sess()
         for url in (f"https://dream2000.com/en/products/{handle}.js", f"https://dream2000.com/products/{handle}.js"):
             for attempt in range(1, 3):
@@ -148,6 +177,9 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 5)
                     if r.status_code == 200 and (r.text or "").strip().startswith("{"):
                         return handle, r.json()
                     if r.status_code in (403, 429):
+                        log(f"::warning::Dream 2000 HTTP {r.status_code}")
+                        if r.status_code == 429:
+                            stop.set()
                         return handle, None
                     elif r.status_code == 404:
                         break
@@ -186,8 +218,8 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 5)
                         "availability": "In Stock" if in_stock else "Out of Stock",
                         "in_stock": in_stock,
                         "price_source": "shopify_js" if curr is not None else "unavailable",
-                        "scrape_date": s_date,
-                        "scrape_time": s_time,
+                        "scrape_date": now_stamp()[0],
+                        "scrape_time": now_stamp()[1],
                     }
                 if n % 100 == 0 or n == len(handles):
                     log(f"[Dream 2000] {n}/{len(handles)} handles | ok={ok_handles} | fail={fail_handles}")
@@ -330,7 +362,7 @@ def _dp_parse_price(entry: Any, fallback_obj: Any = None):
 
 def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"variant_id": str, "sku": str, "parent_sku": str, "barcode": str})
-    handles = df["product_handle"].dropna().astype(str).str.lower().unique().tolist()
+    handles = eligible_handles(df, limit)
     if limit:
         handles = handles[:limit]
 
@@ -425,8 +457,8 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                         "availability": avail,
                         "in_stock": in_stock,
                         "price_source": "rsc_props" if curr is not None else "unavailable",
-                        "scrape_date": s_date,
-                        "scrape_time": s_time,
+                        "scrape_date": now_stamp()[0],
+                        "scrape_time": now_stamp()[1],
                     }
                 if n % 100 == 0 or n == len(handles):
                     log(f"[Dubai Phone] {n}/{len(handles)} handles | ok={ok_handles} | fail={fail_handles}")
@@ -488,9 +520,9 @@ def noon_structured_offer(html, sku):
     return None
 
 
-def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_consec_blocks: int = 25) -> dict[str, int]:
+def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_consec_blocks: int = 25) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"sku": str, "parent_sku": str})
-    idxs = df.index.tolist()[:limit] if limit else df.index.tolist()
+    idxs = due_indices(df, limit)
     tasks = [(i, str(df.at[i, "sku"]).strip().upper(), str(df.at[i, "link"] or "")) for i in idxs]
 
     log(f"[Noon] Starting {len(tasks)} SKUs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
@@ -527,7 +559,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
             stop_event.set()
             return idx, sku, "skipped", None
 
-        time.sleep(random.uniform(0.15, 0.45))
+        time.sleep(1.3)
         api_path = _noon_api_path(link, sku)
         sess = get_sess()
 
@@ -543,7 +575,8 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
                         if isinstance(prod, dict):
                             return idx, sku, "ok", prod
                     elif r.status_code in (403, 429):
-                        time.sleep(1.5 * attempt)
+                        if r.status_code == 429:
+                            stop_event.set()
                         return idx, sku, "blocked", None
                     elif r.status_code == 404:
                         break
@@ -558,6 +591,8 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
                     if product:
                         return idx, sku, "ok", product
                 elif page.status_code in (403, 429):
+                    if page.status_code == 429:
+                        stop_event.set()
                     return idx, sku, "blocked", None
             except Exception:
                 pass
@@ -625,8 +660,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 6, max_
                         c_val = parse_count(rev.get("count"))
                         if c_val and c_val > 0:
                             df.at[idx, "number_of_rates"] = c_val
-                    df.at[idx, "scrape_date"] = s_date
-                    df.at[idx, "scrape_time"] = s_time
+                    df.at[idx, "scrape_date"], df.at[idx, "scrape_time"] = now_stamp()
                     updated += 1
                 elif status == "blocked":
                     blocked += 1
@@ -705,9 +739,9 @@ def _amazon_parse_aod(aod_html: str) -> list[dict[str, Any]]:
     return parsed
 
 
-def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, max_consec_blocks: int = 20) -> dict[str, int]:
+def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, max_consec_blocks: int = 20) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"asin": str, "parent_asin": str})
-    idxs = df.index.tolist()[:limit] if limit else df.index.tolist()
+    idxs = due_indices(df, limit)
     tasks = [(i, str(df.at[i, "asin"]).strip().upper(), str(df.at[i, "category"] or "")) for i in idxs]
 
     log(f"[Amazon] Starting {len(tasks)} ASINs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
@@ -716,7 +750,6 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
         "accept-language": "en-US,en;q=0.9",
         "referer": "https://www.amazon.eg/-/en/",
     }
-    profiles = ["chrome", "chrome124", "edge101"]
     tl = threading.local()
     sessions: list[Any] = []
     lock = threading.Lock()
@@ -726,7 +759,7 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
 
     def get_sess():
         if not hasattr(tl, "s"):
-            s = cffi_requests.Session(impersonate=random.choice(profiles))
+            s = cffi_requests.Session(impersonate="chrome")
             try:
                 s.get("https://www.amazon.eg/-/en/", headers=headers, timeout=12)
             except Exception:
@@ -744,7 +777,7 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
             stop_event.set()
             return idx, "skipped", None
 
-        time.sleep(random.uniform(0.30, 0.75))
+        time.sleep(1.5)
         sess = get_sess()
 
         html = None
@@ -757,6 +790,8 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
                     html = r.text
                     break
                 if r.status_code in (403, 429):
+                    if r.status_code == 429:
+                        stop_event.set()
                     return idx, "blocked", None
                 if r.status_code == 404:
                     return idx, "failed", None
@@ -866,8 +901,7 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 6, ma
                         df.at[idx, "rate"] = upd["rate"]
                     if upd["number_of_rates"] is not None:
                         df.at[idx, "number_of_rates"] = upd["number_of_rates"]
-                    df.at[idx, "scrape_date"] = s_date
-                    df.at[idx, "scrape_time"] = s_time
+                    df.at[idx, "scrape_date"], df.at[idx, "scrape_time"] = now_stamp()
                     updated += 1
                 elif status == "blocked":
                     blocked += 1
