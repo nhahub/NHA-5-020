@@ -9,6 +9,26 @@ import landing
 
 
 class PipelineTests(unittest.TestCase):
+    def test_history_preserves_intraday_points_and_deduplicates_retries(self):
+        from process_snapshot import merge_observations
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            batches = []
+            for n in range(2):
+                batch = f"2026-12-19/{n}00000-daily-7-1"
+                files = {}
+                for store, name in landing.FILES.items():
+                    path = root/batch/store/name
+                    path.parent.mkdir(parents=True)
+                    path.write_text(f"sku,variant_id,asin,price_after_discount,scrape_date,scrape_time\nA,A,A,100,2026-12-19,0{n}:01:00\nB,B,B,200,,\n")
+                    files[store]=landing.validate(path)
+                batches.append({"batch":batch,"files":files})
+            spark = Mock()
+            merge_observations(spark, root, "dealhunter.live_", dict(batches[1], checkpoints=batches))
+            points = spark.createDataFrame.call_args.args[0]
+            self.assertEqual(len(points), 8)
+            self.assertEqual(len(set(points)), 8)
+
     def test_merchant_price_matches_exact_variant_only(self):
         from merchant import apply_feed
         from datetime import datetime, timezone

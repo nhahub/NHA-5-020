@@ -432,7 +432,7 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                     qty_map = vr.get("variantQtyMap") or {}
                     for ck, raw_vid in id_map.items():
                         vid = str(raw_vid) if raw_vid is not None else ck
-                        orig, curr, disc, save = _dp_parse_price(price_map.get(ck), prod.get("price"))
+                        orig, curr, disc, save = _dp_parse_price(price_map.get(ck))
                         avail, in_stock = _dp_parse_stock(stock_map.get(ck), qty_map.get(ck), prod.get("inStock"))
                         updates_by_key[(handle, vid)] = {
                             "original_price": orig,
@@ -495,7 +495,7 @@ def _noon_api_path(link: str, sku: str) -> str:
     return f"{sku}/p/"
 
 
-def noon_structured_offer(html, sku):
+def structured_offer(html, sku):
     for script in BeautifulSoup(html, "lxml").select('script[type="application/ld+json"]'):
         try:
             root = json.loads(script.string or "")
@@ -518,6 +518,9 @@ def noon_structured_offer(html, sku):
                 if price and stock in ("InStock", "OutOfStock"):
                     return {"price": price, "is_buyable": stock == "InStock", "_source": "schema_org"}
     return None
+
+
+noon_structured_offer = structured_offer
 
 
 def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_consec_blocks: int = 25) -> dict[str, int]:
@@ -832,6 +835,11 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
         if seller_el:
             seller = clean_text(seller_el.get_text(" ", strip=True))
 
+        if curr is None:
+            offer = structured_offer(html, asin)
+            if offer:
+                curr, source = offer["price"], "schema_org"
+                avail = "In Stock" if offer["is_buyable"] else "Out of Stock"
         if curr is None and (
             soup.select_one("#buybox-see-all-buying-choices, span[data-action='show-all-offers-display'], #aod-ingress-link")
             or "see all buying options" in html.lower()
@@ -871,6 +879,8 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
         if rev_el:
             num_rates = parse_count(rev_el.get_text(strip=True))
 
+        if curr is None:
+            return idx, "failed", None
         return idx, "ok", {
             "original_price": orig,
             "price_after_discount": curr,

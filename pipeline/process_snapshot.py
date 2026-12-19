@@ -109,6 +109,65 @@ def trial_input(root, run):
     return {"batch": batch, "files": files}
 
 
+def merge_observations(spark, root, prefix, manifest):
+    """Include every confirmed checkpoint even if several arrive on the same day."""
+    import csv
+    import math
+    from datetime import datetime
+    from landing import FILES
+    keys = {"amazon": "asin", "noon": "sku", "dubaiphone": "sku", "dream2000": "variant_id"}
+    csv.field_size_limit(16_000_000)
+    readings = {}
+    for entry in [*manifest.get("checkpoints", []), manifest]:
+        batch = entry["batch"]
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d/\d{6}-(daily|weekly)-\d+-\d+|trial-\d+", batch):
+            raise ValueError("Invalid checkpoint path")
+        for store, name in FILES.items():
+            path = root / batch / store / name
+            if hashlib.sha256(path.read_bytes()).hexdigest() != entry["files"][store]["sha256"]:
+                raise ValueError("Checkpoint checksum mismatch")
+            with path.open(encoding="utf-8-sig", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    try:
+                        sku = row[keys[store]].strip()
+                        at = datetime.fromisoformat(row["scrape_date"] + "T" + row["scrape_time"])
+                        price = float(row["price_after_discount"] or row["original_price"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if sku and math.isfinite(price) and price > 0:
+                        readings[(store, sku, at.isoformat(timespec="seconds"))] = price
+    if not readings:
+        raise ValueError("No timestamped prices")
+    spark.createDataFrame([(*key, price) for key, price in readings.items()],
+                          "store STRING, item STRING, observed STRING, price DOUBLE"
+                          ).createOrReplaceTempView("dh_price_ticks")
+    table = prefix + "gold.price_observations"
+    spark.sql(f"""CREATE TABLE IF NOT EXISTS {table} (
+                  store STRING, item STRING, observed STRING, price DOUBLE) USING DELTA""").collect()
+    spark.sql(f"""MERGE INTO {table} t USING dh_price_ticks s ON
+                  t.store=s.store AND t.item=s.item AND t.observed=s.observed
+                  WHEN MATCHED THEN UPDATE SET t.price=s.price
+                  WHEN NOT MATCHED THEN INSERT *""").collect()
+
+
+def observation_query(prefix):
+    # Retain the original daily history for days without timestamped records.
+    return f"""WITH ticks AS (
+        SELECT o.full_id, p.observed AS scrape_date, p.price AS effective_price
+        FROM {prefix}gold.price_observations p
+        JOIN {prefix}gold.all_offers_unified o
+          ON p.store=o.store AND p.item=CAST(o.store_item_id AS STRING)
+        WHERE CAST(substr(p.observed,1,10) AS DATE) >= date_sub(current_date(),90)
+    )
+    SELECT * FROM ticks
+    UNION ALL
+    SELECT h.full_id, CAST(h.scrape_date AS STRING), h.effective_price
+    FROM {prefix}gold.price_history h LEFT ANTI JOIN ticks t
+      ON h.full_id=t.full_id AND CAST(h.scrape_date AS STRING)=substr(t.scrape_date,1,10)
+    WHERE h.scrape_date >= date_sub(current_date(),90) AND h.effective_price > 0
+    ORDER BY full_id, scrape_date"""
+
+
 def export_site(spark, folder, prefix):
     from decimal import Decimal
     from datetime import date
@@ -117,6 +176,8 @@ def export_site(spark, folder, prefix):
     import export_gold_to_json as exporter
 
     def query(sql):
+        if "FROM dealhunter.gold.price_history" in sql:
+            sql = observation_query(prefix)
         rows = spark.sql(sql.replace("dealhunter.gold.", prefix + "gold.")).collect()
         return [{(k.removesuffix("_json") if k in exporter.JSON_STRING_COLUMNS else k): (v.isoformat() if isinstance(v, date) else
                      float(v) if isinstance(v, Decimal) else exporter.cast_value(v, k, ""))
@@ -125,6 +186,10 @@ def export_site(spark, folder, prefix):
     with tempfile.TemporaryDirectory() as tmp:
         exporter.OUTPUT_DIR = Path(tmp) / "data"
         exporter.export_all(query)
+        history = json.loads((exporter.OUTPUT_DIR / "history/price_history.json").read_bytes())
+        if not history or any(not rows or len({v[0] for v in rows}) != len(rows) for rows in history.values()):
+            raise ValueError("Missing history or duplicate observations")
+        print("Verified history:", len(history), "offers,", sum(map(len,history.values())), "points")
         archive = Path(tmp) / "site.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
             for path in exporter.OUTPUT_DIR.rglob("*.json"):
@@ -134,6 +199,21 @@ def export_site(spark, folder, prefix):
 
 
 def main(spark, task, run, mode):
+    if mode == "history" and task == "gold" and run.isdigit():
+        root = VOLUME / "snapshots"
+        prefix = "dealhunter.live_"
+        done = {r.batch for r in spark.table(prefix + "bronze.completed_batches").collect()}
+        published = []
+        for marker in sorted((root / "ready").glob("*.json")):
+            item = json.loads(marker.read_bytes())
+            if item["batch"] in done:
+                published.extend(item.get("checkpoints", []))
+                published.append({"batch": item["batch"], "files": item["files"]})
+        if not published:
+            raise ValueError("No published snapshots")
+        merge_observations(spark, root, prefix, dict(published[-1], checkpoints=published[:-1]))
+        export_site(spark, VOLUME / "site", prefix)
+        return
     sample = re.fullmatch(r"sample-(\d+)", mode)
     if sample:
         mode = "trial"
@@ -201,6 +281,7 @@ def main(spark, task, run, mode):
             raise ValueError("Gold quality gate failed")
         print(f"Verified {result.n} unique Gold offers and {cards} catalog cards")
         if sample or not trial:
+            merge_observations(spark, root, prefix, manifest)
             export_site(spark, root / batch if trial else VOLUME / "site", prefix)
         spark.sql(f"INSERT INTO {ledger} VALUES ('{batch}', current_timestamp())")
 

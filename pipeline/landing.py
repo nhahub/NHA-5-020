@@ -167,7 +167,13 @@ def publish(client):
     for store, name in FILES.items():
         with (DATA / name).open("rb") as fh:
             client.upload_blob(f"{ROOT}/{batch}/{store}/{name}", fh, overwrite=True)
-    manifest = json.dumps({"batch": batch, "files": meta, "pending": stage_only()}).encode()
+    prior = DATA / "prior.json"
+    last = json.loads(prior.read_text()) if prior.exists() else {}
+    checkpoints = []
+    if last.get("pending"):
+        checkpoints = [*last.get("checkpoints", []), {"batch": last["batch"], "files": last["files"]}]
+    manifest = json.dumps({"batch": batch, "files": meta, "pending": stage_only(),
+                           "checkpoints": checkpoints}).encode()
     if stage_only():
         client.upload_blob(LATEST, manifest, overwrite=True)
         print(f"Checkpoint saved {batch}")

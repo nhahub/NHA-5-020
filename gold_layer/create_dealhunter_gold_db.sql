@@ -273,13 +273,13 @@ USING (
     id_part_1,
     category_slug,
     store,
-    COALESCE(scrape_date, CURRENT_DATE()) AS scrape_date,
+    scrape_date,
     original_price,
     effective_price,
     computed_discount_pct AS discount_percent,
     is_in_stock
   FROM dealhunter.gold.all_offers_unified
-  WHERE effective_price IS NOT NULL
+  WHERE effective_price IS NOT NULL AND scrape_date IS NOT NULL
 ) AS src
 ON tgt.full_id = src.full_id AND tgt.scrape_date = src.scrape_date
 WHEN MATCHED THEN UPDATE SET
