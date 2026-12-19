@@ -9,6 +9,93 @@ import landing
 
 
 class PipelineTests(unittest.TestCase):
+    def test_sweep_keeps_checks_and_rotates_on_retry(self):
+        from azure.core.exceptions import ResourceNotFoundError
+        import json
+        with tempfile.TemporaryDirectory() as temp, patch.dict(daily.os.environ, MODE="daily", STORES="dubaiphone",
+              DH_SWEEP="1", DH_STAGE_ONLY="true", GITHUB_RUN_ID="1234", GITHUB_RUN_ATTEMPT="1",
+              GITHUB_STEP_SUMMARY=temp+"/summary", GITHUB_OUTPUT=temp+"/out"):
+            root = Path(temp)
+            files = {}
+            batch = "2026-12-18/040000-daily-111-1"
+            initial = root / "raw.csv"
+            initial.write_text("product_handle,sku,variant_id,price_after_discount,scrape_date,scrape_time\nphone,DP-A,1,1550,2020-01-01,10:00:00\nlaptop,DP-B,2,5000,2020-01-02,10:00:00\n")
+            manifest = {"batch":batch, "files":{}}
+            for store, name in landing.FILES.items():
+                manifest["files"][store] = landing.validate(initial)
+                files[f"{landing.ROOT}/{batch}/{store}/{name}"] = initial.read_bytes()
+            files[landing.LATEST] = json.dumps(manifest).encode()
+            def download(name):
+                if name not in files:
+                    raise ResourceNotFoundError()
+                return Mock(readall=lambda:files[name])
+            def upload(name, blob, **kw):
+                files[name] = blob if isinstance(blob,bytes) else blob.read()
+            client = Mock()
+            client.download_blob.side_effect = download
+            client.upload_blob.side_effect = upload
+            page = '<script type="application/ld+json">{"@type":"Product","sku":"DP-A","offers":{"price":1200,"priceCurrency":"EGP","availability":"https://schema.org/InStock"}}</script>'
+            with patch.object(landing, "DATA", root/"first"), patch.object(daily.cffi_requests,"Session") as session, patch.object(daily.time,"sleep"):
+                session.return_value.get.side_effect = [Mock(status_code=200,text=page),Mock(status_code=429,headers={"Retry-After":"1800"})]
+                landing.prepare(client)
+                landing.scrape()
+                landing.publish(client)
+                self.assertIn("dubaiphone | 1 | 1 | 0 | 0", (root/"summary").read_text())
+                self.assertTrue(json.loads(files[landing.LATEST])['pending'])
+            with patch.object(landing,"DATA",root/"next"), patch.object(daily.cffi_requests,"Session") as session:
+                landing.prepare(client)
+                landing.scrape()
+                landing.publish(client)
+                session.assert_not_called()
+                self.assertEqual(landing.prices(landing.DATA/landing.FILES['dubaiphone'])[0][2],1200)
+                self.assertFalse(any("/ready/" in k for k in files))
+
+    def test_queue_remembers_checks_across_runners(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(daily.os.environ,DH_SWEEP="1"):
+            book=daily.Attempts(Path(tmp),"amazon")
+            book.note("A","blocked")
+            book.note("B","unavailable")
+            book.note("C","skipped")
+            book.finish("amazon",3)
+            next_run=daily.Attempts(Path(tmp),"amazon")
+            self.assertEqual(next_run.queue(["A","B","C"],str),["C","A"])
+            next_run.pause(Mock(headers={"Retry-After":"3600"}))
+            self.assertEqual(next_run.queue(["A","B","C"],str),[])
+
+    def test_no_observation_when_only_check_state_changes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(landing,"DATA",Path(tmp)):
+            (Path(tmp)/"amazon.checks").write_text("{}")
+            (Path(tmp)/"checks-only").touch()
+            client=Mock()
+            landing.publish(client)
+            client.upload_blob.assert_called_once()
+            self.assertTrue(client.upload_blob.call_args.args[0].endswith("recent-checks.json"))
+
+    def test_dubai_product_group_requires_exact_sku(self):
+        item={"@type":"Product", "sku":"DP-100-2", "offers":{"price":"3456","priceCurrency":"EGP","availability":"https://schema.org/InStock"}}
+        page='<script type="application/ld+json">'+daily.json.dumps({"@type":"ProductGroup","hasVariant":[item]})+'</script>'
+        ids={"DP-100-2":"2","DP-100-3":"3"}
+        data=daily.dubai_structured_variants(page,ids)
+        self.assertEqual(data["variantResolution"]["variantPriceMap"],{"DP-100-2":3456})
+        self.assertIsNone(daily.dubai_structured_variants(page.replace("EGP","AED"),ids))
+        self.assertIsNone(daily.dubai_structured_variants(page,{"DP-100-3":"3"}))
+
+    def test_counts_separate_fresh_same_new_and_changed(self):
+        a=[("a","1",None),("a","1",10),("a","1",15),("a","1",20)]
+        b=[("a","2",17),("a","2",10),("a","2",12),("a","1",20)]
+        self.assertEqual(landing.price_changes(a,b),(3,1,1))
+
+    def test_unavailable_does_not_refresh_amazon_price(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(daily.cffi_requests,"Session") as sess, patch.object(daily.time,"sleep"):
+            path=Path(tmp)/"amazon.csv"
+            pd.DataFrame([dict(asin="B000000001",category="Laptops",price_after_discount=7000,scrape_date="2026-11-01")]).to_csv(path,index=False)
+            html='<h1 id="productTitle">Example laptop</h1>' + (' ' * 4000) + '<input id="ASIN" value="B000000001"><div id="availability"><span>Currently unavailable.</span></div>'
+            sess.return_value.get.return_value=Mock(status_code=200,text=html)
+            result=daily.update_amazon(path,workers=1)
+            self.assertEqual(result["outcomes"]["unavailable"],1)
+            self.assertEqual(result["rows_updated"],0)
+            self.assertEqual(pd.read_csv(path).iloc[0].scrape_date,"2026-11-01")
+
     def test_history_preserves_intraday_points_and_deduplicates_retries(self):
         from process_snapshot import merge_observations
         with tempfile.TemporaryDirectory() as tmp:

@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 import pandas as pd
 from bs4 import BeautifulSoup
+from attempts import Attempts
 from curl_cffi import requests as cffi_requests
 
 # ==================== SHARED CONSTANTS & HELPERS ====================
@@ -127,7 +128,8 @@ def due_indices(df, limit=None):
     ordered = order.sort_values(kind="stable", na_position="first").index.tolist()
     # Interleave the oldest rows with a shuffled remainder on every sweep.
     oldest = ordered[:len(ordered)//2]
-    rest = [idx for idx in order.index if idx not in set_old] if (set_old := set(oldest)) else ordered
+    set_old = set(oldest)
+    rest = [idx for idx in order.index if idx not in set_old]
     if len(ordered) < 20:
         return ordered[:limit]
     return ([idx for pair in zip(oldest, rest) for idx in pair] + rest[len(oldest):])[:limit]
@@ -143,6 +145,9 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1)
     if limit:
         handles = handles[:limit]
 
+    journal = Attempts(csv_path.parent, "dream2000")
+    due = len(handles)
+    handles = journal.queue(handles, lambda task: task)
     log(f"[Dream 2000] Starting {len(handles)} handles ({workers} workers)...")
     headers = {
         "accept": "application/json, text/javascript, */*; q=0.01",
@@ -169,6 +174,7 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1)
         if stop.is_set() or time.monotonic() >= deadline:
             return handle, None
         time.sleep(1.5)
+        journal.note(handle, "failed")
         sess = get_sess()
         for url in (f"https://dream2000.com/en/products/{handle}.js", f"https://dream2000.com/products/{handle}.js"):
             for attempt in range(1, 3):
@@ -177,6 +183,9 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1)
                     if r.status_code == 200 and (r.text or "").strip().startswith("{"):
                         return handle, r.json()
                     if r.status_code in (403, 429):
+                        journal.note(handle, "blocked")
+                        if r.status_code == 429:
+                            journal.pause(r)
                         log(f"::warning::Dream 2000 HTTP {r.status_code}")
                         if r.status_code == 429:
                             stop.set()
@@ -189,7 +198,6 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1)
 
     updates_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     ok_handles, fail_handles = 0, 0
-    s_date, s_time = now_stamp()
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -199,6 +207,7 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1)
                 if not isinstance(payload, dict) or not payload.get("variants"):
                     fail_handles += 1
                     continue
+                journal.note(handle, "ok")
                 ok_handles += 1
                 for v in payload["variants"]:
                     if not isinstance(v, dict):
@@ -239,9 +248,10 @@ def update_dream2000(csv_path: Path, limit: int | None = None, workers: int = 1)
                 df.at[idx, col] = val
             updated_rows += 1
 
+    outcomes = journal.finish("Dream 2000", due)
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     log(f"[Dream 2000] DONE | handles_ok={ok_handles}/{len(handles)} | rows_updated={updated_rows}")
-    return {"handles_ok": ok_handles, "handles_fail": fail_handles, "rows_updated": updated_rows}
+    return {"outcomes": outcomes, "handles_ok": ok_handles, "handles_fail": fail_handles, "rows_updated": updated_rows}
 
 
 # ==================== 2. DUBAI PHONE (Next.js RSC Props) ====================
@@ -360,18 +370,61 @@ def _dp_parse_price(entry: Any, fallback_obj: Any = None):
     return finalize_pricing(orig, curr)
 
 
+def dubai_structured_variants(html, ids):
+    """Only exact SKUs in a public Product or ProductGroup can identify a variant."""
+    prices, stock = {}, {}
+    for tag in BeautifulSoup(html, "lxml").select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(tag.string or "")
+        except ValueError:
+            continue
+        queue = data if isinstance(data, list) else [data]
+        for item in queue:
+            if not isinstance(item, dict):
+                continue
+            for name in ("@graph", "hasVariant"):
+                values = item.get(name, [])
+                queue.extend(values if isinstance(values, list) else [values])
+            sku = str(item.get("sku", "")).strip().upper()
+            if item.get("@type") != "Product" or sku not in ids:
+                continue
+            offers = item.get("offers")
+            if isinstance(offers, list):
+                offers = offers[0] if len(offers) == 1 else None
+            if not isinstance(offers, dict) or offers.get("priceCurrency") != "EGP":
+                continue
+            price = clean_price(offers.get("price"))
+            status = str(offers.get("availability", "")).rsplit("/", 1)[-1]
+            if price and status in ("InStock", "OutOfStock"):
+                prices[sku] = price
+                stock[sku] = status == "InStock"
+    if prices:
+        return {"product": {}, "_source": "schema_org", "variantResolution": {
+            "variantIdMap": {sku: ids[sku] for sku in prices},
+            "variantPriceMap": prices, "variantStockMap": stock,
+        }}
+    return None
+
+
 def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"variant_id": str, "sku": str, "parent_sku": str, "barcode": str})
     handles = eligible_handles(df, limit)
     if limit:
         handles = handles[:limit]
 
+    journal = Attempts(csv_path.parent, "dubaiphone")
+    due = len(handles)
+    handles = journal.queue(handles, lambda task: task)
     log(f"[Dubai Phone] Starting {len(handles)} handles ({workers} workers)...")
     headers = {
         "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "accept-language": "en-US,en;q=0.9",
         "referer": "https://www.dubaiphone.net/en/",
     }
+    sku_ids = {}
+    if "sku" in df:
+        for row in df.dropna(subset=["sku", "variant_id", "product_handle"]).itertuples():
+            sku_ids.setdefault(str(row.product_handle).lower(), {})[str(row.sku).upper()] = str(row.variant_id)
     tl = threading.local()
     sessions: list[Any] = []
     lock = threading.Lock()
@@ -391,6 +444,7 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
         if stop.is_set() or time.monotonic() >= deadline:
             return handle, None
         time.sleep(1.5)
+        journal.note(handle, "failed")
         sess = get_sess()
         url = f"https://www.dubaiphone.net/en/shop/{handle}"
         for attempt in range(1, 3):
@@ -400,7 +454,12 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                     props = _extract_dubaiphone_rsc(r.text)
                     if isinstance(props, dict) and isinstance(props.get("product"), dict):
                         return handle, props
+                if r.status_code == 200:
+                    return handle, dubai_structured_variants(r.text, sku_ids.get(handle, {}))
                 if r.status_code in (403, 429):
+                    journal.note(handle, "blocked")
+                    if r.status_code == 429:
+                        journal.pause(r)
                     stop.set()
                     log(f"::warning::Dubai Phone returned HTTP {r.status_code}. Stopping until next run.")
                     return handle, None
@@ -412,7 +471,6 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
 
     updates_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     ok_handles, fail_handles = 0, 0
-    s_date, s_time = now_stamp()
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -422,6 +480,7 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                 if not props:
                     fail_handles += 1
                     continue
+                journal.note(handle, "ok")
                 ok_handles += 1
                 prod = props["product"]
                 vr = props.get("variantResolution")
@@ -441,9 +500,9 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                             "save": save,
                             "availability": avail,
                             "in_stock": in_stock,
-                            "price_source": "rsc_props" if curr is not None else "unavailable",
-                            "scrape_date": s_date,
-                            "scrape_time": s_time,
+                            "price_source": props.get("_source", "rsc_props") if curr is not None else "unavailable",
+                            "scrape_date": now_stamp()[0],
+                            "scrape_time": now_stamp()[1],
                         }
                 else:
                     vid = clean_text(prod.get("id")) or handle
@@ -456,7 +515,7 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                         "save": save,
                         "availability": avail,
                         "in_stock": in_stock,
-                        "price_source": "rsc_props" if curr is not None else "unavailable",
+                        "price_source": props.get("_source", "rsc_props") if curr is not None else "unavailable",
                         "scrape_date": now_stamp()[0],
                         "scrape_time": now_stamp()[1],
                     }
@@ -478,9 +537,10 @@ def update_dubaiphone(csv_path: Path, limit: int | None = None, workers: int = 1
                 df.at[idx, col] = val
             updated_rows += 1
 
+    outcomes = journal.finish("Dubai Phone", due)
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     log(f"[Dubai Phone] DONE | handles_ok={ok_handles}/{len(handles)} | rows_updated={updated_rows}")
-    return {"handles_ok": ok_handles, "handles_fail": fail_handles, "rows_updated": updated_rows}
+    return {"outcomes": outcomes, "handles_ok": ok_handles, "handles_fail": fail_handles, "rows_updated": updated_rows}
 
 
 # ==================== 3. NOON EGYPT (Catalog API v3) ====================
@@ -528,6 +588,9 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
     idxs = due_indices(df, limit)
     tasks = [(i, str(df.at[i, "sku"]).strip().upper(), str(df.at[i, "link"] or "")) for i in idxs]
 
+    journal = Attempts(csv_path.parent, "noon")
+    due = len(tasks)
+    tasks = journal.queue(tasks, lambda task: task[1])
     log(f"[Noon] Starting {len(tasks)} SKUs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
     headers = {
         "accept": "application/json, text/plain, */*",
@@ -579,6 +642,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                             return idx, sku, "ok", prod
                     elif r.status_code in (403, 429):
                         if r.status_code == 429:
+                            journal.pause(r)
                             stop_event.set()
                         return idx, sku, "blocked", None
                     elif r.status_code == 404:
@@ -595,6 +659,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                         return idx, sku, "ok", product
                 elif page.status_code in (403, 429):
                     if page.status_code == 429:
+                        journal.pause(page)
                         stop_event.set()
                     return idx, sku, "blocked", None
             except Exception:
@@ -602,19 +667,20 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
         return idx, sku, "failed", None
 
     updated, failed, blocked = 0, 0, 0
-    s_date, s_time = now_stamp()
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(fetch_row, t) for t in tasks]
             for n, fut in enumerate(as_completed(futs), 1):
                 idx, sku, status, prod = fut.result()
+                journal.note(str(df.at[idx, "sku"]).strip().upper(), status)
                 if status == "ok" and isinstance(prod, dict):
                     consec_blocks = 0
                     default_code = prod.get("offer_code")
                     variants = prod.get("variants") or []
                     mv = next((v for v in variants if isinstance(v, dict) and re.sub(r"-\d+$", "", str(v.get("sku", ""))).upper() == sku), None)
-                    if mv is None and variants:
+                    if mv is None and (variants or (prod.get("sku") and re.sub(r"-\d+$", "", str(prod["sku"])).upper() != sku)):
+                        journal.note(sku, "mismatch")
                         failed += 1
                         continue
                     offers = (mv.get("offers") if mv and isinstance(mv.get("offers"), list) else prod.get("offers")) or []
@@ -641,6 +707,11 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                     orig, curr, disc, save = finalize_pricing(orig, curr)
 
                     if curr is None:
+                        matched = mv is not None or str(prod.get("sku", "")).upper() == sku
+                        if matched and (first if isinstance(first, dict) else prod).get("is_buyable") is False:
+                            journal.note(sku, "unavailable")
+                            continue
+                        journal.note(sku, "no_price")
                         failed += 1
                         continue
                     df.at[idx, "original_price"] = orig
@@ -683,9 +754,10 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
             except Exception:
                 pass
 
+    outcomes = journal.finish("Noon", due)
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     log(f"[Noon] DONE | updated={updated}/{len(tasks)} | blocked={blocked} | failed={failed}")
-    return {"rows_updated": updated, "blocked": blocked, "failed": failed}
+    return {"outcomes": outcomes, "rows_updated": updated, "blocked": blocked, "failed": failed}
 
 
 # ==================== 4. AMAZON EGYPT (PDP + Conditional AOD) ====================
@@ -742,11 +814,14 @@ def _amazon_parse_aod(aod_html: str) -> list[dict[str, Any]]:
     return parsed
 
 
-def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, max_consec_blocks: int = 20) -> dict[str, int]:
+def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 1, max_consec_blocks: int = 20) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"asin": str, "parent_asin": str})
     idxs = due_indices(df, limit)
     tasks = [(i, str(df.at[i, "asin"]).strip().upper(), str(df.at[i, "category"] or "")) for i in idxs]
 
+    journal = Attempts(csv_path.parent, "amazon")
+    due = len(tasks)
+    tasks = journal.queue(tasks, lambda task: task[1])
     log(f"[Amazon] Starting {len(tasks)} ASINs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
     headers = {
         "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -789,11 +864,14 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
                 return idx, "skipped", None
             try:
                 r = sess.get(f"https://www.amazon.eg/-/en/dp/{asin}?th=1&psc=1", headers=headers, timeout=15)
-                if r.status_code == 200 and not _amazon_is_blocked(r.text):
+                if r.status_code == 200 and _amazon_is_blocked(r.text):
+                    return idx, "blocked", None
+                if r.status_code == 200:
                     html = r.text
                     break
                 if r.status_code in (403, 429):
                     if r.status_code == 429:
+                        journal.pause(r)
                         stop_event.set()
                     return idx, "blocked", None
                 if r.status_code == 404:
@@ -803,9 +881,13 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
                 time.sleep(1.0 * attempt)
 
         if not html:
-            return idx, "blocked", None
+            return idx, "failed", None
 
         soup = BeautifulSoup(html, "lxml")
+        selected = soup.select_one("input#ASIN, input[name=ASIN]")
+        selected_id = str(selected.get("value", "")).strip().upper() if selected else ""
+        if selected_id and selected_id != asin:
+            return idx, "failed", None
         curr, orig, seller, avail, source = None, None, "", "", "unavailable"
 
         for sel in ("#corePriceDisplay_desktop_feature_div", "#apex_desktop_newAccordionRow", "#apex_desktop", "#corePrice_feature_div"):
@@ -850,6 +932,10 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
                     headers={**headers, "x-requested-with": "XMLHttpRequest"},
                     timeout=12,
                 )
+                if ar.status_code == 429:
+                    journal.pause(ar)
+                    stop_event.set()
+                    return idx, "blocked", None
                 if ar.status_code == 200 and ("aod-offer" in ar.text or "aod-price" in ar.text):
                     offers = _amazon_parse_aod(ar.text)
                     if offers:
@@ -862,11 +948,12 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
                 pass
 
         if curr is not None and curr < MIN_FLOOR_EGP.get(cat, 0.0):
-            curr, orig, source, avail = None, None, "unavailable", "Currently unavailable"
+            return idx, "failed", None
 
         orig, curr, disc, save = finalize_pricing(orig, curr)
-        if curr is None and not avail:
-            avail = "Currently unavailable"
+        if curr is None and selected_id == asin and any(term in avail.lower() for term in
+                ("currently unavailable", "out of stock", "temporarily unavailable")):
+            return idx, "unavailable", None
 
         rate = None
         r_el = soup.select_one("#acrPopover .a-size-base.a-color-base, #acrPopover span.a-icon-alt")
@@ -894,13 +981,13 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
         }
 
     updated, failed, blocked = 0, 0, 0
-    s_date, s_time = now_stamp()
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(fetch_row, t) for t in tasks]
             for n, fut in enumerate(as_completed(futs), 1):
                 idx, status, upd = fut.result()
+                journal.note(str(df.at[idx, "asin"]).strip().upper(), status)
                 if status == "ok" and isinstance(upd, dict) and upd.get("price_after_discount") is not None:
                     consec_blocks = 0
                     for col in ("original_price", "price_after_discount", "discount_percent", "save", "availability", "price_source"):
@@ -931,9 +1018,10 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 2, ma
             except Exception:
                 pass
 
+    outcomes = journal.finish("Amazon", due)
     df.to_csv(csv_path, index=False, encoding="utf-8-sig")
     log(f"[Amazon] DONE | updated={updated}/{len(tasks)} | blocked={blocked} | failed={failed}")
-    return {"rows_updated": updated, "blocked": blocked, "failed": failed}
+    return {"outcomes": outcomes, "rows_updated": updated, "blocked": blocked, "failed": failed}
 
 
 # ==================== PARALLEL STORE ORCHESTRATOR ====================

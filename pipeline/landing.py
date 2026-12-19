@@ -68,6 +68,14 @@ def prepare(client):
             raise
         last = None
     (DATA / "prior.json").write_text(json.dumps(last or {}))
+    if os.getenv("DH_SWEEP"):
+        try:
+            state = json.loads(client.download_blob(f"{ROOT}/recent-checks.json").readall())
+        except ResourceNotFoundError:
+            state = {}
+        for store in FILES:
+            if store in state:
+                (DATA / f"{store}.checks").write_text(json.dumps(state[store]))
     for store, name in FILES.items():
         path = DATA / name
         if last is None:
@@ -86,6 +94,28 @@ def prepare(client):
                 pass
 
 
+def prices(path):
+    from decimal import Decimal
+    with path.open(encoding="utf-8-sig", newline="") as fh:
+        csv.field_size_limit(16_000_000)
+        return [(row["scrape_date"], row["scrape_time"],
+                 Decimal(row["price_after_discount"]) if row["price_after_discount"] else None)
+                for row in csv.DictReader(fh)]
+
+
+def price_changes(before, after):
+    verified = changed = first = 0
+    # Daily updates preserve the source row order and do not discover new products.
+    for old, new in zip(before, after, strict=True):
+        if new[:2] != old[:2] and new[2] is not None and new[2] > 0:
+            verified += 1
+            if not old[2]:
+                first += 1
+            elif old[2] != new[2]:
+                changed += 1
+    return verified, changed, first
+
+
 def scrape():
     raw = os.environ.get("STORES", "all").lower().strip()
     stores = list(FILES) if raw == "all" else list(dict.fromkeys(s.strip() for s in raw.split(",")))
@@ -94,23 +124,36 @@ def scrape():
     if os.environ["MODE"] == "daily":
         from daily_price_updater import run_updates
         from merchant import apply_feed
-        imported = {}
+        before = {store: prices(DATA / FILES[store]) for store in stores}
         for store in stores:
             feed = DATA / f"{store}.feed"
             if feed.exists():
                 try:
-                    imported[store] = apply_feed(DATA / FILES[store], store, feed, datetime.now(timezone.utc))
+                    apply_feed(DATA / FILES[store], store, feed, datetime.now(timezone.utc))
                 except (ValueError, KeyError, csv.Error):
                     print(f"::warning::{store}: invalid merchant file, keeping previous prices")
         summary = run_updates(DATA, stores)
-        counts = {s: summary[s]["rows_updated"] + imported.get(s, 0) for s in stores}
+        counts = {}
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
-            print("Store | Checked within 24h | Total | Stale\n---|---|---|---", file=report)
+            print("Store | Checked within 24h | Total | Stale or missing\n---|---|---|---", file=report)
+            checked = offered = 0
             for store, name in FILES.items():
                 fresh, total = coverage(DATA / name)
                 print(f"{store} | {fresh} | {total} | {total-fresh}", file=report)
+                checked += fresh
+                offered += total
                 if fresh < total:
-                    print(f"::warning::{store}: {total-fresh}/{total} offers older than 24h")
+                    print(f"::warning::{store}: {total-fresh}/{total} offers stale or missing")
+            print(f"All | {checked} | {offered} | {offered-checked}", file=report)
+            print(f"24h price coverage: {checked}/{offered}")
+            print("\nStore | Verified now | Changed | Newly priced | Same price\n---|---|---|---|---", file=report)
+            for store in stores:
+                n, diff, first = price_changes(before[store], prices(DATA / FILES[store]))
+                counts[store] = n
+                print(f"{store} | {n} | {diff} | {first} | {n-diff-first}", file=report)
+            print("\nPage outcomes (a page can cover multiple variants)\n", file=report)
+            for store in stores:
+                print(f"- {store}  {summary[store].get('outcomes', 'check failed')}", file=report)
     else:
         from discover_new import STORE_RUNNERS
         cap = int(os.environ.get("MAX_NEW") or 0)
@@ -151,7 +194,10 @@ def scrape():
         changed = any(n > 0 for n in counts.values())
         pending = json.loads((DATA / "prior.json").read_text()).get("pending", False)
         flush = not stage_only() and pending
-        print(f"publish={str(changed or flush).lower()}", file=out)
+        save_checks = os.environ["MODE"] == "daily" and any(DATA.glob("*.checks"))
+        if save_checks and not changed and not flush:
+            (DATA / "checks-only").touch()
+        print(f"publish={str(changed or flush or save_checks).lower()}", file=out)
         if not changed and os.environ["MODE"] == "daily" and not flush:
             print("::warning::No new prices in this sweep. Previous snapshot retained.")
 
@@ -161,6 +207,13 @@ def stage_only():
 
 
 def publish(client):
+    checks = {s: json.loads((DATA / f"{s}.checks").read_text()) for s in FILES
+              if (DATA / f"{s}.checks").exists()}
+    if checks:
+        client.upload_blob(f"{ROOT}/recent-checks.json", json.dumps(checks).encode(), overwrite=True)
+    if (DATA / "checks-only").exists():
+        print("Saved page outcomes only. No new observations.")
+        return
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d/%H%M%S")
     batch = f"{stamp}-{os.environ['MODE']}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     meta = {s: validate(DATA / name) for s, name in FILES.items()}
