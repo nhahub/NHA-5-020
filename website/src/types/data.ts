@@ -20,6 +20,7 @@ export interface CategoryMeta {
 }
 
 export interface MetaData {
+  coverage?: Record<string, {checked:number; total:number}>;
   sample?: {
     date: string;
     before: string;
@@ -47,6 +48,7 @@ export interface SearchIndexItem {
 }
 
 export interface HotDealItem {
+  checked?: string;
   full_id: string;
   match_id: string;
   id_part_1: string;

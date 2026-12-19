@@ -133,6 +133,7 @@ export const HotDealCard: React.FC<HotDealCardProps> = ({ deal }) => {
           </div>
         </div>
 
+        {deal.checked && <time className="block mb-3 text-xs" style={{color:'var(--muted)'}}>{lang==='ar'?'آخر مراجعة':'Last checked'} {deal.checked}</time>}
         {/* Actions: Compare internal + Cheapest Store external CTA */}
         <div className="grid grid-cols-2 gap-2">
           <Link

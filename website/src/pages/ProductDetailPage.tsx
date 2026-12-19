@@ -173,6 +173,12 @@ export const ProductDetailPage: React.FC = () => {
     });
   }, [productOffers, lang]);
 
+  const [todayOnly, setTodayOnly] = useState(false);
+  const [today, setToday] = useState(() => new Date().toISOString().slice(0, 10));
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(new Date().toISOString().slice(0, 10)), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
   // Filtered & Sorted Offers for Cross-Store Comparison Table
   const displayedOffers = useMemo(() => {
     const subset =
@@ -195,6 +201,9 @@ export const ProductDetailPage: React.FC = () => {
     return subset;
   }, [productOffers, selectedMatchId]);
 
+  const tableOffers = useMemo(() => todayOnly
+    ? displayedOffers.filter(o => o.scrape_date?.slice(0,10) === today && o.effective_price !== null)
+    : displayedOffers, [todayOnly, today, displayedOffers]);
   const bestOffer = useMemo(() => {
     return (
       displayedOffers.find((o) => o.is_in_stock && o.effective_price !== null) ||
@@ -206,13 +215,13 @@ export const ProductDetailPage: React.FC = () => {
 
   const highestPricedOfferValue = useMemo(() => {
     let max = 0;
-    for (const o of displayedOffers) {
+    for (const o of tableOffers) {
       if (o.effective_price !== null && o.effective_price > max) {
         max = o.effective_price;
       }
     }
     return max;
-  }, [displayedOffers]);
+  }, [tableOffers]);
 
   // Merged specifications for active configuration
   const mergedSpecs = useMemo(() => {
@@ -385,6 +394,7 @@ export const ProductDetailPage: React.FC = () => {
                     {t('bestAvailablePrice')}
                   </span>
                   {bestOffer && <StoreBadge store={bestOffer.store} size="xs" />}
+                  {bestOffer?.scrape_date && <time className="text-xs font-semibold">{lang==='ar'?'آخر مراجعة':'Last checked'} {bestOffer.scrape_date}</time>}
                 </div>
 
                 {bestOffer?.effective_price !== null && bestOffer?.effective_price !== undefined ? (
@@ -496,8 +506,12 @@ export const ProductDetailPage: React.FC = () => {
       <section className="dh-card overflow-hidden">
         <div className="p-5 border-b border-slate-200/80 dark:border-obsidian-800 flex items-center justify-between">
           <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-            {t('comparisonTableTitle')} ({displayedOffers.length})
+            {t('comparisonTableTitle')} ({tableOffers.length})
           </h2>
+          <label className="inline-flex items-center text-xs font-bold gap-2 cursor-pointer">
+            <input type="checkbox" checked={todayOnly} onChange={e=>setTodayOnly(e.target.checked)}/>
+            {lang==='ar'?'أسعار اتراجعت النهارده (UTC)':'Checked today (UTC)'}
+          </label>
         </div>
 
         <div className="overflow-x-auto">
@@ -513,12 +527,13 @@ export const ProductDetailPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-obsidian-800">
-              {displayedOffers.map((off, idx) => {
+              {!tableOffers.length && <tr><td colSpan={6} className="text-center py-10">{lang==='ar'?'مفيش سعر مؤكد للاختيار ده النهارده':'No prices confirmed today for this selection.'}</td></tr>}
+              {tableOffers.map((off, idx) => {
                 const isLowest =
                   idx === 0 &&
                   off.is_in_stock &&
                   off.effective_price !== null &&
-                  displayedOffers.length > 1;
+                  tableOffers.length > 1;
                 const savingsVsHighest =
                   off.effective_price !== null &&
                   highestPricedOfferValue > off.effective_price

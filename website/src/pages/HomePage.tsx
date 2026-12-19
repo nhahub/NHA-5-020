@@ -4,21 +4,14 @@ import {
   Activity,
   ArrowRight,
   ArrowUpRight,
-  BarChart3,
-  Clock,
   Flame,
-  Layers,
-  Package,
-  ShoppingBag,
   TrendingDown,
 } from 'lucide-react';
-import { useCatalogMeta } from '../context/CatalogMetaContext';
+import { Spotlight } from './Spotlight';
 import { usePreferences } from '../context/PreferencesContext';
 import { fetchHotDeals, fetchPriceDrops } from '../services/dataService';
 import type { HotDealItem, PriceDropItem } from '../types/data';
 import {
-  formatDateTime,
-  formatNumber,
   formatPrice,
   getCategoryLabel,
 } from '../utils/formatters';
@@ -29,7 +22,7 @@ import { StoreBadge } from '../components/common/StoreBadge';
 
 export const HomePage: React.FC = () => {
   const { lang, t } = usePreferences();
-  const { meta, orderedCategories } = useCatalogMeta();
+
 
   const [hotDeals, setHotDeals] = useState<HotDealItem[]>([]);
   const [priceDrops, setPriceDrops] = useState<PriceDropItem[]>([]);
@@ -71,156 +64,17 @@ export const HomePage: React.FC = () => {
       selectedDealCat === 'all'
         ? hotDeals
         : hotDeals.filter((d) => d.category_slug === selectedDealCat);
-    return list.slice(0, 8);
+    const seen = new Set<string>();
+    return [...list].sort((a,b) => (b.checked || '').localeCompare(a.checked || '')).filter(item => {
+      if (seen.has(item.id_part_1)) return false;
+      seen.add(item.id_part_1);
+      return true;
+    }).slice(0, 8);
   }, [hotDeals, selectedDealCat]);
 
   return (
-    <div className="space-y-12 pb-8">
-      {/* Compact Hero with Live Catalog Stats */}
-      <section className="border-b border-slate-200/80 dark:border-obsidian-800 bg-white dark:bg-obsidian-900">
-        <div className="dh-container py-8 sm:py-11">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            <div className="lg:col-span-7 space-y-4">
-              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
-                {t('heroTitle')}
-              </h1>
-              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
-                {t('heroSubtitle')}
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <Link to="/deals" className="dh-btn-primary">
-                  <Flame className="w-4 h-4" />
-                  <span>{t('exploreHotDeals')}</span>
-                </Link>
-                <Link to="/analytics" className="dh-btn-secondary">
-                  <BarChart3 className="w-4 h-4 text-emerald-500" />
-                  <span>{t('marketAnalytics')}</span>
-                </Link>
-              </div>
-            </div>
-
-            {/* Live Catalog Stats Grid */}
-            <div className="lg:col-span-5 grid grid-cols-2 gap-3">
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-obsidian-850 border border-slate-200/80 dark:border-obsidian-700/80">
-                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-                  <span className="text-xs font-medium">{t('statProducts')}</span>
-                  <Package className="w-4 h-4 text-brand-500" />
-                </div>
-                <div className="text-2xl font-extrabold text-slate-900 dark:text-white font-mono tabular-price">
-                  {meta ? formatNumber(meta.total_products) : '—'}
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-obsidian-850 border border-slate-200/80 dark:border-obsidian-700/80">
-                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-                  <span className="text-xs font-medium">{t('statOffers')}</span>
-                  <ShoppingBag className="w-4 h-4 text-emerald-500" />
-                </div>
-                <div className="text-2xl font-extrabold text-slate-900 dark:text-white font-mono tabular-price">
-                  {meta ? formatNumber(meta.total_offers) : '—'}
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-obsidian-850 border border-slate-200/80 dark:border-obsidian-700/80">
-                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-                  <span className="text-xs font-medium">{t('statMatches')}</span>
-                  <Layers className="w-4 h-4 text-sky-500" />
-                </div>
-                <div className="text-2xl font-extrabold text-slate-900 dark:text-white font-mono tabular-price">
-                  {meta ? formatNumber(meta.total_matches) : '—'}
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-obsidian-850 border border-slate-200/80 dark:border-obsidian-700/80">
-                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 mb-1.5">
-                  <span className="text-xs font-medium">{t('statUpdated')}</span>
-                  <Clock className="w-4 h-4 text-amber-500" />
-                </div>
-                <div className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
-                  {meta ? formatDateTime(meta.generated_at_utc, lang) : '—'}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {meta?.sample && (
-        <section className="dh-container" id="price-check">
-          <h2 className="font-bold text-xl sm:text-2xl">{lang === 'ar' ? 'آخر مراجعة للأسعار' : 'Latest price check'}</h2>
-          <p className="mt-1 mb-5 text-sm text-slate-600 dark:text-slate-300">
-            {lang === 'ar'
-              ? `راجعنا ${meta.sample.checked} عرضًا يوم ${meta.sample.date}. تغيّر سعر ${meta.sample.changed} منها مقارنة بنسخة ${meta.sample.before}. باقي الكتالوج يحتفظ بآخر أسعار مسجّلة.`
-              : `${meta.sample.checked} offers checked on ${meta.sample.date} · ${meta.sample.changed} prices changed since the ${meta.sample.before} snapshot. Other offers retain their last recorded prices.`}
-          </p>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {meta.sample.items.map(item => (
-              <Link key={item.full_id} to={`/product/${item.category_slug}/${encodeURIComponent(item.id_part_1)}`}
-                className="flex items-center gap-4 p-4 rounded-xl border border-slate-200 dark:border-obsidian-700 bg-white dark:bg-obsidian-900 hover:border-brand-500">
-                <ProductImage src={item.image_link} alt={item.name} categorySlug={item.category_slug} className="w-20 h-24 shrink-0" />
-                <div className="min-w-0 space-y-2">
-                  <div className="text-xs text-slate-500 dark:text-slate-300">{item.store} · {item.is_in_stock ? (lang === 'ar' ? 'متاح' : 'In stock') : (lang === 'ar' ? 'غير متاح' : 'Out of stock')}</div>
-                  <div dir="auto" className="font-semibold text-sm line-clamp-2">{item.name}</div>
-                  <div className="flex gap-2 items-baseline flex-wrap">
-                    <b>{formatPrice(item.effective_price, lang)}</b>
-                    {item.previous != null && item.previous !== item.effective_price && <del className="text-xs text-slate-500 dark:text-slate-400">{formatPrice(item.previous, lang)}</del>}
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Category Showcase Grid */}
-      <section className="dh-container">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-5">
-          <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-              {t('browseByCategory')}
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {t('browseByCategorySub')}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-          {orderedCategories.map((cat) => (
-            <Link
-              key={cat.slug}
-              to={`/category/${cat.slug}`}
-              className="dh-card-interactive p-4 flex flex-col justify-between group"
-            >
-              <div className="flex items-start justify-between gap-2 mb-3">
-                <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-obsidian-800 group-hover:bg-brand-500/15 flex items-center justify-center text-slate-700 dark:text-brand-400 group-hover:text-brand-600 transition-colors">
-                  <CategoryIcon slug={cat.slug} className="w-5 h-5" />
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-brand-500 group-hover:translate-x-0.5 rtl:rotate-180 rtl:group-hover:-translate-x-0.5 transition-all" />
-              </div>
-
-              <div>
-                <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white group-hover:text-brand-600 dark:group-hover:text-brand-400 transition-colors">
-                  {getCategoryLabel(cat.slug, lang, cat.label)}
-                </h3>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="tabular-price">
-                    <strong className="font-semibold text-slate-700 dark:text-slate-300">
-                      {formatNumber(cat.product_count)}
-                    </strong>{' '}
-                    {t('productsCount')}
-                  </span>
-                  <span className="text-slate-300 dark:text-obsidian-700">•</span>
-                  <span className="tabular-price">
-                    {formatNumber(cat.offer_count)} {t('offersCount')}
-                  </span>
-                </div>
-              </div>
-            </Link>
-          ))}
-        </div>
-      </section>
+    <div className="space-y-9 md:space-y-12 pb-8 pt-5 md:pt-7">
+      <div className="dh-container space-y-8 md:space-y-10"><Spotlight drops={priceDrops}/></div>
 
       {/* Hot Deals Section with Category Filter Pills */}
       <section className="dh-container">
@@ -229,11 +83,11 @@ export const HomePage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Flame className="w-5 h-5 text-brand-500" />
               <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
-                {t('hotDealsTitle')}
+                {lang === 'ar' ? 'عروض مختارة' : 'Top deals'}
               </h2>
             </div>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {t('hotDealsSubtitle')}
+              {lang === 'ar' ? 'قارن النسخ وراجع تاريخ آخر سعر قبل الشراء.' : 'Compare variants and check when each price was last seen.'}
             </p>
           </div>
 

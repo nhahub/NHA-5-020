@@ -25,7 +25,7 @@ export const Footer: React.FC = () => {
               </span>
             </Link>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md leading-relaxed">
-              {t('heroSubtitle')}
+              {lang==='ar' ? 'قارن الأسعار بين المتاجر الأربعة. تاريخ آخر مراجعة ظاهر جنب كل عرض.' : 'Compare prices across four stores. Each offer shows when its price was last checked.'}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <StoreBadge store="amazon" size="xs" />

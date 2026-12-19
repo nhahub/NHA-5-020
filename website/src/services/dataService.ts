@@ -17,6 +17,7 @@ import type {
  * Transient or aborted fetches are evicted immediately and retried so failed
  * requests never poison the session cache.
  */
+let cachedAt = Date.now();
 const promiseCache = new Map<string, Promise<unknown>>();
 
 function getDataUrl(relativePath: string): string {
@@ -48,6 +49,10 @@ async function fetchWithRetry(url: string, retries: number): Promise<Response> {
 }
 
 async function fetchCachedJson<T>(relativePath: string, options: FetchOptions<T> = {}): Promise<T> {
+  if (Date.now() - cachedAt > 300000) {
+    promiseCache.clear();
+    cachedAt = Date.now();
+  }
   const existing = promiseCache.get(relativePath) as Promise<T> | undefined;
   if (existing) {
     return existing;

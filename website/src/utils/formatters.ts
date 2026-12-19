@@ -13,7 +13,7 @@ export function formatPrice(price: number | null | undefined, lang: Language): s
   if (price === null || price === undefined || Number.isNaN(price)) {
     return lang === 'ar' ? 'غير متوفر' : 'N/A';
   }
-  const hasDecimals = price % 1 !== 0 && price < 1000;
+  const hasDecimals = price % 1 !== 0;
   const formatted = new Intl.NumberFormat('en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: hasDecimals ? 2 : 0,

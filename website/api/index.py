@@ -43,7 +43,22 @@ def read_archive():
     meta = json.loads(archive.read("meta.json"))
     if not meta["total_offers"] or not meta["total_products"]:
         raise ValueError("Empty Gold export")
-    return archive
+    # Gold stores the calendar date, not the exact time, of each observation.
+    counts = {}
+    dates = {}
+    for category in meta["categories"]:
+        for offer in json.loads(archive.read("offers/" + category["slug"] + ".json")):
+            store = counts.setdefault(offer["store"], {"total": 0, "checked": 0})
+            store["total"] += 1
+            checked = (offer.get("scrape_date") or "")[:10]
+            dates[offer["full_id"]] = checked
+            if checked == meta["generated_at_utc"][:10] and (offer.get("effective_price") or 0) > 0:
+                store["checked"] += 1
+    meta["coverage"] = counts
+    deals = json.loads(archive.read("hot_deals.json"))
+    for deal in deals:
+        deal["checked"] = dates.get(deal["full_id"])
+    return archive, {"meta.json": json.dumps(meta).encode(), "hot_deals.json": json.dumps(deals).encode()}
 
 
 @app.get("/", defaults={"path": ""})
@@ -63,9 +78,9 @@ def data(path):
                 if snapshot is None:
                     abort(503)
                 expires = time.monotonic() + 30
-        archive = snapshot
+        archive, enriched = snapshot
     try:
-        body = archive.read(name)
+        body = enriched[name] if name in enriched else archive.read(name)
     except KeyError:
         abort(404)
     headers = {"Cache-Control": "public, max-age=60, s-maxage=300", "Vary": "Accept-Encoding"}

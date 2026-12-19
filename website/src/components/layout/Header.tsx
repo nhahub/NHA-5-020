@@ -42,7 +42,7 @@ export const Header: React.FC = () => {
       <header className="sticky top-0 z-40 w-full bg-white/95 dark:bg-obsidian-900/95 backdrop-blur-md border-b border-slate-200/90 dark:border-obsidian-700/90">
         {/* Top Row: Brand, Global Search, Navigation & Controls */}
         <div className="dh-container">
-          <div className="flex items-center justify-between gap-3 h-16">
+          <div className="flex items-center justify-between gap-3 h-16 md:h-20">
             {/* Start: Mobile Menu + Brand Logo */}
             <div className="flex items-center gap-2.5 shrink-0">
               <button
@@ -59,28 +59,19 @@ export const Header: React.FC = () => {
                 to="/"
                 className="flex items-center gap-2.5 group focus:outline-none"
               >
-                <div className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-brand-500 flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Tag className="w-4.5 h-4.5 text-brand-400 dark:text-obsidian-950 stroke-[2.4]" />
-                </div>
-                <div className="flex flex-col">
-                  <span className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white leading-none">
-                    {t('brandName')}
-                  </span>
-                  <span className="hidden sm:block text-[10px] font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-                    {t('brandTagline')}
-                  </span>
-                </div>
+                <div className="brandmark"><Tag size={21} strokeWidth={2.6}/></div>
+                <div className="wordmark" dir="ltr">Deal<span>Hunter</span></div>
               </Link>
             </div>
 
             {/* Center: Global Search Bar (Desktop & Tablet) */}
-            <div className="hidden md:flex flex-1 justify-center px-2 lg:px-6">
+            <div className="hidden md:flex min-w-0 flex-1 justify-center px-2 lg:px-6">
               <GlobalSearchBar />
             </div>
 
             {/* End: Nav Links + Language + Dark/Light */}
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-              <nav className="hidden xl:flex items-center gap-1 me-2" aria-label="Primary">
+              <nav className="hidden lg:flex items-center gap-1 me-2" aria-label="Primary">
                 <NavLink
                   to="/deals"
                   className={({ isActive }) =>
@@ -160,7 +151,7 @@ export const Header: React.FC = () => {
         </div>
 
         {/* Desktop Category Menu Bar */}
-        <div className="hidden lg:block border-t border-slate-100 dark:border-obsidian-800 bg-slate-50/70 dark:bg-obsidian-900/70">
+        <div className={location.pathname === "/" ? "hidden" : "hidden lg:block border-t border-slate-100 dark:border-obsidian-800"}>
           <div className="dh-container">
             <ul className="flex items-center gap-1 py-1.5 text-sm" role="menubar">
               {orderedCategories.map((cat) => {
