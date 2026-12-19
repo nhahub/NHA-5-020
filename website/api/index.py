@@ -45,20 +45,26 @@ def read_archive():
         raise ValueError("Empty Gold export")
     # Gold stores the calendar date, not the exact time, of each observation.
     counts = {}
+    series = json.loads(archive.read("history/price_history.json"))
+    enriched = {}
     dates = {}
     for category in meta["categories"]:
+        subset = {}
         for offer in json.loads(archive.read("offers/" + category["slug"] + ".json")):
+            if offer["full_id"] in series:
+                subset[offer["full_id"]] = series[offer["full_id"]]
             store = counts.setdefault(offer["store"], {"total": 0, "checked": 0})
             store["total"] += 1
             checked = (offer.get("scrape_date") or "")[:10]
             dates[offer["full_id"]] = checked
             if checked == meta["generated_at_utc"][:10] and (offer.get("effective_price") or 0) > 0:
                 store["checked"] += 1
+        enriched["history/" + category["slug"] + ".json"] = json.dumps(subset, separators=(",", ":")).encode()
     meta["coverage"] = counts
     deals = json.loads(archive.read("hot_deals.json"))
     for deal in deals:
         deal["checked"] = dates.get(deal["full_id"])
-    return archive, {"meta.json": json.dumps(meta).encode(), "hot_deals.json": json.dumps(deals).encode()}
+    return archive, {**enriched, "meta.json": json.dumps(meta).encode(), "hot_deals.json": json.dumps(deals).encode()}
 
 
 @app.get("/", defaults={"path": ""})

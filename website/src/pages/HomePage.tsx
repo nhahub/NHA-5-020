@@ -193,7 +193,7 @@ export const HomePage: React.FC = () => {
                     <StoreBadge store={drop.store} size="xs" />
                   </div>
                   <Link
-                    to={`/product/${drop.category_slug}/${encodeURIComponent(drop.id_part_1)}`}
+                    to={`/product/${drop.category_slug}/${encodeURIComponent(drop.id_part_1)}?offer=${encodeURIComponent(drop.full_id)}`}
                     className="mb-3 block"
                   >
                     <ProductImage

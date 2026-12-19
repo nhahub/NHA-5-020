@@ -40,7 +40,7 @@ export function Spotlight({ drops }: { drops: PriceDropItem[] }) {
         <div className="orbit" aria-hidden="true"/><Sparkle className="star one" fill="currentColor"/><Sparkle className="star two" fill="currentColor"/>
         <img className="handsets" src="./handsets.svg" alt="" fetchPriority="high"/>
         <div className="ticker" key={slide}>
-          {pick ? <Link to={'/product/mobile_phones/'+encodeURIComponent(pick.id_part_1)}>
+          {pick ? <Link to={'/product/mobile_phones/'+encodeURIComponent(pick.id_part_1)+'?offer='+encodeURIComponent(pick.full_id)}>
             <span className="tick-label"><TrendingDown size={16}/>{ar?'انخفاض السعر':'Price drop'}</span>
             <b dir="auto">{pick.brand_std} {pick.model_name_std || pick.name}</b>
             <strong>{formatPrice(pick.current_price, lang)}</strong>

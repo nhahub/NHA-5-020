@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   Award,
@@ -95,7 +95,7 @@ export const ProductDetailPage: React.FC = () => {
       fetchCatalog(categorySlug),
       fetchOffers(categorySlug),
       fetchMatches(categorySlug),
-      fetchPriceHistory(),
+      fetchPriceHistory(categorySlug).catch(()=>({})),
     ])
       .then(([catList, offersList, matchesList, historyMap]) => {
         if (!active) return;
@@ -119,6 +119,23 @@ export const ProductDetailPage: React.FC = () => {
       active = false;
     };
   }, [categorySlug, decodedId]);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      fetchPriceHistory(categorySlug).then(data => {
+        if (active) setPriceHistory(data);
+      }).catch(() => {});
+    };
+    const timer = window.setInterval(refresh, 305000);
+    document.addEventListener('visibilitychange',refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange',refresh);
+    };
+  },[categorySlug]);
 
   // Group offers by match_id for configuration switching
   const variantGroups = useMemo(() => {
@@ -237,43 +254,50 @@ export const ProductDetailPage: React.FC = () => {
     return Object.entries(result);
   }, [displayedOffers]);
 
-  // Build Recharts Price History dataset for displayed offers (up to 4 top offers so legend stays clean)
-  const chartModel = useMemo(() => {
-    const seriesOffers = displayedOffers
-      .filter((o) => priceHistory[o.full_id] && priceHistory[o.full_id].length > 0)
-      .slice(0, 4);
-
-    const allDatesSet = new Set<string>();
-    for (const off of seriesOffers) {
-      for (const [dt] of priceHistory[off.full_id] || []) {
-        allDatesSet.add(dt);
-      }
-    }
-
-    const sortedDates = Array.from(allDatesSet).sort();
-    const rows = sortedDates.map((dateStr) => {
-      const row: Record<string, string | number> = { date: dateStr };
-      for (const off of seriesOffers) {
-        const pts = priceHistory[off.full_id] || [];
-        const matchPt = pts.find(([d]) => d === dateStr);
-        if (matchPt) {
-          row[off.full_id] = matchPt[1];
-        }
-      }
-      return row;
+  // Keep each trace tied to an individual store variant.
+  const [params] = useSearchParams();
+  const pinned = params.get('offer') || '';
+  const [trace, setTrace] = useState(pinned);
+  useEffect(() => {
+    if (loading || !pinned) return;
+    const frame = requestAnimationFrame(() => document.getElementById('history')?.scrollIntoView({block:'center'}));
+    return () => cancelAnimationFrame(frame);
+  }, [loading, pinned]);
+  const [windowDays, setWindowDays] = useState(90);
+  const series = useMemo(() => displayedOffers.map(offer => {
+    const points = (priceHistory[offer.full_id] || []).flatMap(([stamp, value]) => {
+      const time = Date.parse(stamp.length === 10 ? stamp+'T00:00:00Z' : /(Z|[+-]\d\d:\d\d)$/.test(stamp) ? stamp : stamp+'Z');
+      return Number.isFinite(time) && value > 0 && time >= Date.parse(today)-(windowDays-1)*86400000 ? [{time,value,exact:stamp.length>10}] : [];
     });
-
-    const maxPointsPerOffer = seriesOffers.reduce(
-      (max, off) => Math.max(max, (priceHistory[off.full_id] || []).length),
-      0
-    );
-
+    return {offer, points};
+  }).filter(s => s.points.length).sort((a,b) =>
+    b.points.length-a.points.length || b.points[b.points.length-1].time-a.points[a.points.length-1].time
+  ), [displayedOffers, priceHistory, windowDays, today]);
+  const activeTrace = series.find(s => s.offer.full_id === trace);
+  const chartModel = useMemo(() => {
+    const stores = new Set<string>();
+    const group = activeTrace ? [activeTrace] : series.filter(({offer})=>{
+      if(stores.has(offer.store)) return false;
+      stores.add(offer.store);
+      return true;
+    });
+    const byTime = new Map<number, Record<string,number>>();
+    group.forEach(({points},i)=>points.forEach(({time,value})=>{
+      const row = byTime.get(time) || {time};
+      row['price'+i]=value;
+      byTime.set(time,row);
+    }));
     return {
-      seriesOffers,
-      rows,
-      isSinglePointBaseline: maxPointsPerOffer <= 1,
+      seriesOffers: group.map(s=>s.offer),
+      rows: Array.from(byTime.values()).sort((a,b)=>a.time-b.time),
+      isSinglePointBaseline: group.every(s=>s.points.length===1),
+      group,
+      hasTime: new Set(group.flatMap(item=>item.points.filter(p=>p.exact).map(p=>p.time))),
     };
-  }, [displayedOffers, priceHistory]);
+  }, [activeTrace,series]);
+  const labelDate = (value:number, clock=false) => new Date(value).toLocaleString(lang==='ar'?'ar-EG':'en-GB',{
+    day:'numeric',month:'short',timeZone:'UTC',...(clock ? {hour:'2-digit',minute:'2-digit'} : {})
+  });
 
   const brandDisplay =
     catalogItem?.brand_name ||
@@ -443,7 +467,7 @@ export const ProductDetailPage: React.FC = () => {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedMatchId('all')}
+                    onClick={() => {setSelectedMatchId('all');setTrace('')}}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                       selectedMatchId === 'all'
                         ? 'bg-slate-900 text-white border-slate-900 dark:bg-brand-500 dark:text-obsidian-950 dark:border-brand-500'
@@ -459,7 +483,7 @@ export const ProductDetailPage: React.FC = () => {
                       <button
                         key={vg.matchId}
                         type="button"
-                        onClick={() => setSelectedMatchId(vg.matchId)}
+                        onClick={() => {setSelectedMatchId(vg.matchId);setTrace("")}}
                         className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                           active
                             ? 'bg-slate-900 text-white border-slate-900 dark:bg-brand-500 dark:text-obsidian-950 dark:border-brand-500'
@@ -572,6 +596,11 @@ export const ProductDetailPage: React.FC = () => {
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span>{off.seller || t('defaultSeller')}</span>
+                        {priceHistory[off.full_id]?.length > 0 && <button type="button" style={{color:'var(--accent)'}} className="inline-flex items-center gap-1 font-bold" onClick={()=>{
+                          setTrace(off.full_id);
+                          setWindowDays(90);
+                          document.getElementById('history')?.scrollIntoView({block:'center'});
+                        }}><TrendingUp size={14}/>{lang==='ar'?'سجل السعر':'Price history'}</button>}
                         {off.scrape_date && <time dateTime={off.scrape_date}>{lang === 'ar' ? 'آخر مراجعة' : 'Last checked'} {off.scrape_date}</time>}
                         <span className="text-slate-300 dark:text-obsidian-700">•</span>
                         <span dir="ltr" className="font-medium text-slate-600 dark:text-slate-300 bidi-isolate">
@@ -706,7 +735,7 @@ export const ProductDetailPage: React.FC = () => {
         </section>
 
         {/* Price History Chart (Recharts) */}
-        <section className="lg:col-span-7 dh-card p-5 sm:p-6">
+        <section id="history" className="lg:col-span-7 min-w-0 dh-card p-5 sm:p-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
             <div className="flex items-center gap-2">
               <TrendingUp className="w-5 h-5 text-emerald-500" />
@@ -716,6 +745,23 @@ export const ProductDetailPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="flex flex-wrap gap-2 mb-4">
+            <select aria-label={lang==='ar'?'اختيار العرض':'Choose an offer'} value={activeTrace?.offer.full_id || ''} className="dh-input min-w-0 flex-1 basis-48" onChange={e=>setTrace(e.target.value)}>
+              <option value="">{lang==='ar'?'عرض واحد لكل متجر':'One offer per store'}</option>
+              {series.map(({offer,points})=><option key={offer.full_id} value={offer.full_id}>
+                {getStoreLabel(offer.store,lang)} · {buildVariantLabel(offer.specs,lang)} · {offer.full_id.split('__').pop()} ({points.length})
+              </option>)}
+            </select>
+            <div className="flex gap-1">{[7,30,90].map(days=><button className={days===windowDays?'dh-btn-primary':'dh-btn-secondary'} key={days} onClick={()=>setWindowDays(days)} aria-pressed={windowDays===days}>{days}{lang==='ar'?' ي':'d'}</button>)}</div>
+          </div>
+          <div className="space-y-2 mb-4">{chartModel.group.map(({offer,points})=>{
+            const last=points[points.length-1];
+            const delta=last.value-points[0].value;
+            return <button key={offer.full_id} onClick={()=>setTrace(activeTrace?'':offer.full_id)} className="flex w-full justify-between gap-2 items-center text-start text-xs p-3 rounded-xl bg-slate-50 dark:bg-obsidian-800">
+              <span><b>{getStoreLabel(offer.store,lang)} · {points.length} {lang==='ar'?'قراءة':points.length===1?'check':'checks'}</b><br/>{labelDate(last.time,last.exact)}{last.exact?' UTC':''}</span>
+              <span className="text-end"><b>{formatPrice(last.value,lang)}</b><br/>{points.length>1 && <span className={delta<0?'text-emerald-600 dark:text-emerald-400':delta>0?'text-red-500':''} dir="ltr">{delta>0?'+':''}{formatPrice(delta,lang)}</span>}</span>
+            </button>;
+          })}</div>
           {chartModel.seriesOffers.length === 0 ? (
             <div className="p-8 rounded-xl bg-slate-50 dark:bg-obsidian-900 text-center text-sm text-slate-500 dark:text-slate-400">
               {t('priceHistoryNoData')}
@@ -740,7 +786,8 @@ export const ProductDetailPage: React.FC = () => {
                       stroke={theme === 'dark' ? '#242C40' : '#E2E8F0'}
                     />
                     <XAxis
-                      dataKey="date"
+                      dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']}
+                      minTickGap={30} tickFormatter={(v:number)=>labelDate(v,chartModel.rows.length>1 && chartModel.rows.at(-1)!.time-chartModel.rows[0].time<86400000)}
                       tick={{
                         fill: theme === 'dark' ? '#94A3B8' : '#64748B',
                         fontSize: 12,
@@ -749,14 +796,14 @@ export const ProductDetailPage: React.FC = () => {
                     <YAxis
                       domain={['auto', 'auto']}
                       tickFormatter={(val: number) =>
-                        val >= 1000 ? `${(val / 1000).toFixed(0)}k` : `${val}`
+                        val.toLocaleString("en-US")
                       }
                       tick={{
                         fill: theme === 'dark' ? '#94A3B8' : '#64748B',
                         fontSize: 12,
                       }}
                     />
-                    <Tooltip
+                    <Tooltip labelFormatter={(v)=>labelDate(Number(v),chartModel.hasTime.has(Number(v)))+(chartModel.hasTime.has(Number(v))?' UTC':'')}
                       contentStyle={{
                         backgroundColor: theme === 'dark' ? '#131722' : '#FFFFFF',
                         borderColor: theme === 'dark' ? '#242C40' : '#E2E8F0',
@@ -778,13 +825,13 @@ export const ProductDetailPage: React.FC = () => {
                       return (
                         <Line
                           key={off.full_id}
-                          type="monotone"
-                          dataKey={off.full_id}
+                          type="linear"
+                          dataKey={'price'+idx}
                           name={legendLabel}
                           stroke={baseColor}
                           strokeWidth={2.5}
                           connectNulls
-                          dot={{ r: 6, strokeWidth: 2, fill: baseColor }}
+                          dot={{ r: chartModel.rows.length>35 ? 2 : 4, strokeWidth: 2, fill: baseColor }}
                           activeDot={{ r: 8 }}
                         />
                       );

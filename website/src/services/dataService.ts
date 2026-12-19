@@ -147,6 +147,10 @@ export async function fetchMatches(categorySlug: string): Promise<MatchGroup[]> 
   });
 }
 
-export function fetchPriceHistory(): Promise<PriceHistoryMap> {
+export async function fetchPriceHistory(category?: string): Promise<PriceHistoryMap> {
+  if (category && /^[a-z_]+$/.test(category)) {
+    const history = await fetchCachedJson<PriceHistoryMap | null>('history/'+category+'.json', {allow404Fallback:null, retries:0});
+    if (history) return history;
+  }
   return fetchCachedJson<PriceHistoryMap>('history/price_history.json');
 }
