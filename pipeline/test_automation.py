@@ -77,7 +77,7 @@ class PipelineTests(unittest.TestCase):
         import json
         from datetime import datetime, timezone
         now=datetime(2026,12,25,3,tzinfo=timezone.utc)
-        with tempfile.TemporaryDirectory() as tmp, patch.object(landing,"DATA",Path(tmp)), patch.object(landing,"prepare"), patch.object(landing,"datetime") as clock:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(landing,"DATA",Path(tmp)), patch.object(landing,"prepare"), patch.object(landing,"datetime", wraps=datetime) as clock:
             clock.now.return_value=now
             prior={"batch":"2026-12-25/014510-daily-1-1","pending":True,"checkpoints":[{"batch":"old"}]}
             path=Path(tmp)/"prior.json"
@@ -94,7 +94,15 @@ class PipelineTests(unittest.TestCase):
             landing.flush_pending(client)
             self.assertEqual(client.upload_blob.call_count,2)
             self.assertTrue(landing.publication_due(dict(published,pending=True),now.replace(day=26,hour=15)))
-            self.assertFalse(landing.publication_due(published,now.replace(day=26,hour=1)))
+            self.assertTrue(landing.publication_due(published,now.replace(day=26,hour=1)))
+
+    def test_publish_interval_survives_midnight_and_checkpoints(self):
+        from datetime import datetime, timezone
+        now=datetime(2026,12,25,6,tzinfo=timezone.utc)
+        for prior in ({"last_signal_at":"2026-12-24T18:00:00+00:00","pending":True,"batch":"2026-12-25/010000-daily-1-1"},
+                      {"batch":"2026-12-24/180000-daily-1-1"}):
+            self.assertFalse(landing.publication_due(prior,now.replace(hour=5,minute=59)))
+            self.assertTrue(landing.publication_due(prior,now))
 
     def test_queue_remembers_checks_across_runners(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(daily.os.environ,DH_SWEEP="1"):

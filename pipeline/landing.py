@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 FILES = {
@@ -235,8 +235,15 @@ def stage_only():
 
 
 def publication_due(prior, now):
-    if (now.hour, now.minute) < (2, 17):
-        return False
+    if prior.get("last_signal_at"):
+        return now - datetime.fromisoformat(prior["last_signal_at"]) >= timedelta(hours=12)
+    # Transition from day-only manifests. Use the known batch time when available.
+    if not prior.get("pending") and prior.get("batch"):
+        try:
+            stamp = datetime.strptime(prior["batch"][:17], "%Y-%m-%d/%H%M%S")
+            return now - stamp.replace(tzinfo=timezone.utc) >= timedelta(hours=12)
+        except ValueError:
+            pass
     last = prior.get("last_signal_date")
     if not last and not prior.get("pending"):
         last = prior.get("batch", "")[:10]
@@ -254,7 +261,7 @@ def flush_pending(client):
     if prior["batch"][:10] != now.date().isoformat():
         print("Waiting for today's first sweep.")
         return
-    prior.update(pending=False, last_signal_date=now.date().isoformat())
+    prior.update(pending=False, last_signal_date=now.date().isoformat(), last_signal_at=now.isoformat())
     manifest = json.dumps(prior).encode()
     client.upload_blob(f"{ROOT}/ready/{prior['batch'].replace('/', '_')}.json", manifest, overwrite=True)
     client.upload_blob(LATEST, manifest, overwrite=True)
@@ -280,12 +287,20 @@ def publish(client):
     checkpoints = []
     if last.get("pending"):
         checkpoints = [*last.get("checkpoints", []), {"batch": last["batch"], "files": last["files"]}]
+    last_at = last.get("last_signal_at")
+    if not last_at and not last.get("pending") and last.get("batch"):
+        try:
+            stamp_prev = datetime.strptime(last["batch"][:17], "%Y-%m-%d/%H%M%S")
+            last_at = stamp_prev.replace(tzinfo=timezone.utc).isoformat()
+        except ValueError:
+            pass
     last_signal = last.get("last_signal_date")
     if not last_signal and not last.get("pending"):
         last_signal = last.get("batch", "")[:10]
     if not stage_only():
         last_signal = stamp[:10]
-    manifest = json.dumps({"last_signal_date": last_signal, "batch": batch, "files": meta, "pending": stage_only(),
+        last_at = datetime.now(timezone.utc).isoformat()
+    manifest = json.dumps({"last_signal_at": last_at, "last_signal_date": last_signal, "batch": batch, "files": meta, "pending": stage_only(),
                            "checkpoints": checkpoints}).encode()
     if stage_only():
         client.upload_blob(LATEST, manifest, overwrite=True)
