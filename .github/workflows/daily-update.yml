@@ -45,6 +45,10 @@ jobs:
       - name: Install scraping and storage dependencies
         run: pip install -r pipeline/requirements.txt 'azure-storage-blob>=12.20,<13' 'azure-identity>=1.17,<2'
 
+      - name: Test partner feed import without live credentials
+        if: github.event_name == 'push'
+        run: python -m unittest discover -s pipeline -p 'test_partner_feed.py'
+
       - uses: azure/login@v2
         with:
           client-id: fdf6e98b-f3a8-408d-8ca1-875850fde465
@@ -60,6 +64,16 @@ jobs:
       - name: Load the last complete snapshot or initial catalog
         if: github.event_name != 'push'
         run: python pipeline/landing.py prepare
+
+      - name: Check approved merchant CSV exports
+        if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+        env:
+          MODE: daily
+          STORES: ${{ inputs.stores || 'all' }}
+          DH_DUBAIPHONE_URL: ${{ secrets.DH_DUBAIPHONE_PRICES_URL }}
+          DH_NOON_URL: ${{ secrets.DH_NOON_PRICES_URL }}
+          DH_AMAZON_URL: ${{ secrets.DH_AMAZON_PRICES_URL }}
+        run: python pipeline/partner_feed.py
 
       - name: Run daily collection
         if: github.event_name != 'push'

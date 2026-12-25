@@ -130,8 +130,9 @@ def scrape():
         from merchant import apply_feed
         before = {store: prices(DATA / FILES[store]) for store in stores}
         for store in stores:
-            feed = DATA / f"{store}.feed"
-            if feed.exists():
+            for feed in (DATA / f"{store}.feed", DATA / f"{store}.remote.feed"):
+                if not feed.exists():
+                    continue
                 try:
                     apply_feed(DATA / FILES[store], store, feed, datetime.now(timezone.utc))
                 except (ValueError, KeyError, csv.Error):
@@ -168,11 +169,12 @@ def scrape():
             path = DATA / FILES[store]
             candidate = path.with_suffix(".pending.csv")
             from merchant import append_catalog
-            catalog = DATA / f"{store}.catalog.feed"
             imported = 0
-            if catalog.exists() and not cap:
+            for catalog in (DATA / f"{store}.catalog.feed", DATA / f"{store}.remote.catalog.feed"):
+                if not catalog.exists() or cap:
+                    continue
                 try:
-                    imported = append_catalog(path, store, catalog, datetime.now(timezone.utc))
+                    imported += append_catalog(path, store, catalog, datetime.now(timezone.utc))
                     print(f"{store}: {imported} new merchant variants")
                 except (ValueError, KeyError, csv.Error):
                     print(f"::warning::{store} catalog rejected. Keeping existing data.")

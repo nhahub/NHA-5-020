@@ -53,6 +53,16 @@ jobs:
       - name: Load the last complete snapshot or initial catalog
         run: python pipeline/landing.py prepare
 
+      - name: Check approved merchant CSV exports
+        if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+        env:
+          MODE: weekly
+          STORES: ${{ inputs.stores || 'all' }}
+          DH_DUBAIPHONE_URL: ${{ secrets.DH_DUBAIPHONE_CATALOG_URL }}
+          DH_NOON_URL: ${{ secrets.DH_NOON_CATALOG_URL }}
+          DH_AMAZON_URL: ${{ secrets.DH_AMAZON_CATALOG_URL }}
+        run: python pipeline/partner_feed.py
+
       - name: Run weekly collection
         id: collect
         env:

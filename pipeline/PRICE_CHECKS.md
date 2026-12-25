@@ -30,3 +30,27 @@ price file above. A missing file supplies no data and triggers no synthetic obse
 Noon sibling IDs observed during successful daily queries are retained for up to
 14 days with the check records. Weekly discovery validates each new SKU against
 its own product response before importing it. A hint never updates a price.
+
+## Partner-hosted exports
+
+Only configure feeds after obtaining permission for price comparison, storage,
+historical trends, and redistribution under your actual retention policy.
+Amazon Egypt requires special approval for this use. A Creators API account
+alone is insufficient. This adapter accepts agreed CSV exports, not API tokens.
+
+For each store set the appropriate GitHub Actions repository secrets:
+
+| Store | Price file URL | Catalog file URL | Permitted HTTPS host suffix |
+| --- | --- | --- | --- |
+| Dubai Phone | DH_DUBAIPHONE_PRICES_URL | DH_DUBAIPHONE_CATALOG_URL | dubaiphone.net or dubaiphone.com |
+| Noon | DH_NOON_PRICES_URL | DH_NOON_CATALOG_URL | noon.com or noon.partners |
+| Amazon Egypt | DH_AMAZON_PRICES_URL | DH_AMAZON_CATALOG_URL | amazon.eg |
+
+Use a direct HTTPS URL returning the matching CSV format above. No redirects
+or cross-host credentials. A signed URL must stay valid for the scheduled runs.
+The runner reads these secrets only in the partner step on main. No secret
+means no remote export. No data is generated when a merchant denies access.
+Keep the existing Azure upload option for independently delivered exports.
+Partner prices fill matched rows before scraping. The scheduler can still
+revisit a row once its price is 18 hours old. Catalog additions require the
+weekly run without a manual product cap.
