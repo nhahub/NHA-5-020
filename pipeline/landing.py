@@ -86,10 +86,11 @@ def prepare(client):
         metadata = validate(path)
         if last and metadata != last["files"][store]:
             raise ValueError(f"Corrupt snapshot: {store}")
-        if os.getenv("DH_SWEEP"):
+        if os.getenv("DH_SWEEP") or os.getenv("MODE") == "weekly":
+            suffix = ".catalog" if os.getenv("MODE") == "weekly" else ""
             try:
-                feed = client.download_blob(f"{ROOT}/feeds/{store}.csv").readall()
-                (DATA / f"{store}.feed").write_bytes(feed)
+                feed = client.download_blob(f"{ROOT}/feeds/{store}{suffix}.csv").readall()
+                (DATA / f"{store}{suffix}.feed").write_bytes(feed)
             except ResourceNotFoundError:
                 pass
 
@@ -163,13 +164,28 @@ def scrape():
         def discover(store):
             path = DATA / FILES[store]
             candidate = path.with_suffix(".pending.csv")
+            from merchant import append_catalog
+            catalog = DATA / f"{store}.catalog.feed"
+            imported = 0
+            if catalog.exists() and not cap:
+                try:
+                    imported = append_catalog(path, store, catalog, datetime.now(timezone.utc))
+                    print(f"{store}: {imported} new merchant variants")
+                except (ValueError, KeyError, csv.Error):
+                    print(f"::warning::{store} catalog rejected. Keeping existing data.")
             shutil.copyfile(path, candidate)
-            added = STORE_RUNNERS[store][1](candidate, int(os.getenv("DH_DISCOVERY_PAGES", "0")) or None, cap or None)
+            try:
+                added = STORE_RUNNERS[store][1](candidate, int(os.getenv("DH_DISCOVERY_PAGES", "0")) or None, cap or None)
+            except Exception:
+                if not imported:
+                    raise
+                print(f"::warning::{store} web discovery failed. Retaining merchant variants.")
+                return imported
             if added > 0:
                 if validate(candidate)["rows"] != validate(path)["rows"] + added:
                     raise ValueError("Discovery row count mismatch")
                 candidate.replace(path)
-            return added
+            return added + imported
         counts = {}
         with ThreadPoolExecutor(max_workers=4) as pool:
             futures = {pool.submit(discover, s): s for s in stores}

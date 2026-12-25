@@ -278,6 +278,45 @@ class PipelineTests(unittest.TestCase):
             row=pd.read_csv(path).iloc[0]
             self.assertEqual((row.sku,row.price_after_discount),("B",456))
 
+    def test_dubai_reused_id_does_not_change_two_offers(self):
+        from merchant import apply_feed
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"offers.csv"
+            path.write_text("variant_id,sku,scrape_date,scrape_time,price_after_discount,original_price,save,discount_percent\n42,DP-42,,,100,100,0,0\n42,DP-1-42,,,200,200,0,0\n")
+            feed=Path(tmp)/"feed.csv"
+            data="id,currency,price,original_price,checked_at\n42,EGP,90,100,2026-12-25T01:00:00Z\n"
+            now=datetime(2026,12,25,2,tzinfo=timezone.utc)
+            feed.write_text(data)
+            with self.assertRaises(ValueError):
+                apply_feed(path,"dubaiphone",feed,now)
+            feed.write_text(data.replace("42,EGP","DP-42,EGP"))
+            self.assertEqual(apply_feed(path,"dubaiphone",feed,now),1)
+            self.assertEqual(pd.read_csv(path).price_after_discount.tolist(),[90,200])
+
+    def test_catalog_adds_once_and_rejects_wrong_merchant(self):
+        from merchant import append_catalog
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            now=datetime(2026,12,25,2,tzinfo=timezone.utc)
+            path=Path(tmp)/"offers.csv"
+            feed=Path(tmp)/"catalog.csv"
+            source=dict(source="Dubai Phone",sku="DP-1",product_handle="phone",variant_id="1")
+            pd.DataFrame([source],columns=discovery.SHOP_32_COLS).to_csv(path,index=False)
+            row=dict(source,sku="DP-1-2",variant_id="2",link="https://www.dubaiphone.net/en/shop/phone?variant=2",
+                     category="Mobile Phones", name="Example",price_after_discount=100,scrape_date="2026-12-25",
+                     scrape_time="01:30:00",currency="EGP")
+            def write(item):
+                pd.DataFrame([item],columns=discovery.SHOP_32_COLS+["currency"]).to_csv(feed,index=False)
+            write(row)
+            self.assertEqual(append_catalog(path,"dubaiphone",feed,now),1)
+            self.assertEqual(append_catalog(path,"dubaiphone",feed,now),0)
+            before=path.read_bytes()
+            write(dict(row,sku="DP-1-3",variant_id="3",link="https://example.com/"))
+            with self.assertRaises(ValueError):
+                append_catalog(path,"dubaiphone",feed,now)
+            self.assertEqual(path.read_bytes(),before)
+
     def test_reject_empty_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"

@@ -8,10 +8,21 @@ Amazon and Noon reserve one in five queue positions for offers without prices or
 
 The container is dealhunter. A trusted publisher with existing blob write access can update one UTF-8 CSV per store at bronze/snapshots/feeds/{store}.csv. No new publisher is granted access by this code. Store names are amazon, noon, dream2000 and dubaiphone.
 
-Use the exact CSV header below. The id field is the Amazon ASIN, Noon SKU or Dream 2000 / Dubai Phone variant_id in the catalog. Keep leading zeros. Use one record per variant and plain decimal prices in EGP. Leave original_price empty if unavailable. checked_at must be a timezone-aware ISO timestamp from the source.
+Use the exact CSV header below. The id field is the Amazon ASIN, Noon SKU, Dream 2000 variant_id or full Dubai Phone SKU (DP-...) in the catalog. Keep leading zeros. Use one record per variant and plain decimal prices in EGP. Leave original_price empty if unavailable. checked_at must be a timezone-aware ISO timestamp from the source.
 
 ```csv
 id,currency,price,original_price,checked_at
 ```
 
 Only newer observations less than 24 hours old are applied. Credentials and raw price files stay out of Git. The importer does not supply a merchant agreement or fetch a private feed on its own.
+
+## Optional weekly catalogs
+
+For an existing trusted publisher, the optional file path is
+`bronze/snapshots/feeds/{store}.catalog.csv` inside the same container.
+Use the store's raw CSV header in the same order plus a final `currency` column.
+Only EGP prices observed in the last day are accepted (UTC scrape_date and scrape_time).
+Include the exact source name, store URL, product name, category, parent and variant
+identifiers, stock, price and the attributes needed to identify each variant.
+The weekly import only adds unseen identifiers. Daily price updates use the smaller
+price file above. A missing file supplies no data and triggers no synthetic observations.
