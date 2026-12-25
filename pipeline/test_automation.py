@@ -252,6 +252,32 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(set(frame.variant_id), {1,2,3,4})
             self.assertEqual(frame.iloc[0].price_after_discount, 999)
 
+    def test_discovery_isolates_timeout_and_respects_rate_limit(self):
+        session = Mock()
+        session.get.side_effect = [TimeoutError(), Mock(status_code=200, text="OK"), Mock(status_code=429)]
+        client = discovery.DiscoverySession("noon", session)
+        self.assertEqual(client.get("category").status_code, 599)
+        self.assertEqual(client.get("second").status_code, 200)
+        self.assertEqual(client.get("third").status_code, 429)
+        self.assertTrue(client.stopped)
+        client.get("fourth")
+        self.assertEqual(session.get.call_count, 3)
+        self.assertEqual(discovery.page_json(Mock(**{"json.side_effect": ValueError()})), {})
+
+    def test_noon_discovery_never_substitutes_the_first_variant(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(discovery.cffi_requests,"Session") as session, patch.object(discovery.time,"sleep"), patch.object(discovery,"NOON_TARGETS",[{"category":"Tablets","subcategory":"","url":"https://www.noon.com/egypt-en/tablets/"}]):
+            path=Path(tmp)/"noon.csv"
+            pd.DataFrame(columns=discovery.NOON_29_COLS).to_csv(path,index=False)
+            def response(data):
+                return Mock(status_code=200,text="{}",**{"json.return_value":data})
+            session.return_value.get.side_effect=[
+                response({"hits":[{"sku":"A"},{"sku":"B"}]}),
+                response({"product":{"sku":"WRONG","title":"Other","variants":[{"sku":"WRONG","price":123}]}}),
+                response({"product":{"sku":"B","title":"Tablet","variants":[{"sku":"B","price":456}]}})]
+            self.assertEqual(discovery.discover_and_enrich_noon(path,1,None),1)
+            row=pd.read_csv(path).iloc[0]
+            self.assertEqual((row.sku,row.price_after_discount),("B",456))
+
     def test_reject_empty_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"

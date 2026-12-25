@@ -164,7 +164,7 @@ def scrape():
             path = DATA / FILES[store]
             candidate = path.with_suffix(".pending.csv")
             shutil.copyfile(path, candidate)
-            added = STORE_RUNNERS[store][1](candidate, None, cap or None)
+            added = STORE_RUNNERS[store][1](candidate, int(os.getenv("DH_DISCOVERY_PAGES", "0")) or None, cap or None)
             if added > 0:
                 if validate(candidate)["rows"] != validate(path)["rows"] + added:
                     raise ValueError("Discovery row count mismatch")
@@ -180,6 +180,10 @@ def scrape():
                 except Exception as exc:
                     print(f"::warning::{s} discovery failed ({type(exc).__name__})")
                     counts[s] = -1
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+            print("\nStore | New variants | Discovery result\n---|---|---", file=report)
+            for store, n in counts.items():
+                print(f"{store} | {n if n >= 0 else '-'} | {'failed' if n < 0 else 'see HTTP checks above'}", file=report)
         if all(v < 0 for v in counts.values()):
             raise RuntimeError("Every discovery source failed")
     print(counts)
@@ -189,11 +193,11 @@ def scrape():
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
         print("Store | Confirmed rows\n---|---", file=report)
         for store, n in counts.items():
-            print(f"{store} | {max(0,n)}", file=report)
+            print(f"{store} | {n if n >= 0 else 'failed'}", file=report)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         changed = any(n > 0 for n in counts.values())
         pending = json.loads((DATA / "prior.json").read_text()).get("pending", False)
-        flush = not stage_only() and pending
+        flush = os.environ["MODE"] == "daily" and not stage_only() and pending
         save_checks = os.environ["MODE"] == "daily" and any(DATA.glob("*.checks"))
         if save_checks and not changed and not flush:
             (DATA / "checks-only").touch()

@@ -14,6 +14,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
+from types import SimpleNamespace
 import json
 import random
 import re
@@ -247,15 +249,69 @@ def _d2k_parse_specs(html_text: str, body_html: str) -> tuple[dict[str, str], li
     return specs, highlights, rate, num_rates
 
 
+class DiscoverySession:
+    """Keep completed rows when a page fails. Stop on rate limits or a challenge."""
+    def __init__(self, store, session):
+        self.store = store
+        self.session = session
+        self.cookies = session.cookies
+        self.deadline = time.monotonic() + int(os.getenv("DH_DISCOVERY_SECONDS", "14400"))
+        self.stopped = False
+        self.missed = 0
+        self.completed = 0
+
+    def get(self, url, **kwargs):
+        if time.monotonic() >= self.deadline:
+            self.stopped = True
+        if self.stopped:
+            return SimpleNamespace(status_code=429, text="")
+        try:
+            result = self.session.get(url, **kwargs)
+        except (cffi_requests.RequestsError, TimeoutError) as exc:
+            print(f"::warning::{self.store} page skipped: {type(exc).__name__}")
+            result = SimpleNamespace(status_code=599, text="")
+        if result.status_code != 200:
+            self.missed += 1
+        else:
+            self.completed += 1
+        if result.status_code in (403, 429) or (result.status_code == 200 and
+                "validatecaptcha" in (result.text or "").lower()):
+            self.stopped = True
+            print(f"::warning::{self.store} access restricted (HTTP {result.status_code}), stopping.")
+            return SimpleNamespace(status_code=429, text="")
+        return result
+
+    def close(self):
+        self.session.close()
+        if os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+                status = "partial" if self.missed or self.stopped else "no HTTP errors"
+                print(f"- {self.store}: {self.completed} responses (HTTP 200), {self.missed} missed, {status}", file=report)
+        if self.missed or self.stopped:
+            print(f"::warning::{self.store} discovery incomplete: missed={self.missed}, stopped={self.stopped}")
+
+
+def page_json(response):
+    try:
+        value = response.json()
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        print("::warning::Ignoring malformed catalog response")
+        return {}
+
+
 def discover_and_enrich_dream2000(csv_path: Path, max_pages: int | None, max_new: int | None) -> int:
     df = pd.read_csv(csv_path, dtype={"variant_id": str, "sku": str, "parent_sku": str, "barcode": str})
+    known_ids = set(df["variant_id"].dropna().astype(str))
     known = set(df["product_handle"].dropna().astype(str).str.lower())
-    sess = cffi_requests.Session(impersonate="chrome")
+    sess = DiscoverySession("dream2000", cffi_requests.Session(impersonate="chrome"))
     headers = {"accept": "text/html,application/xhtml+xml,*/*", "accept-language": "en-US,en;q=0.9"}
 
     discovered: dict[str, dict[str, str]] = {}
     try:
         for tgt in DREAM2000_TARGETS:
+            if sess.stopped:
+                break
             seen_cat = set()
             page = 1
             while True:
@@ -290,15 +346,19 @@ def discover_and_enrich_dream2000(csv_path: Path, max_pages: int | None, max_new
             raise RuntimeError("No product handles found; check store access")
 
         new_rows = []
-        s_date, s_time = now_stamp()
         for handle, meta in new_items:
+            if sess.stopped:
+                break
             time.sleep(random.uniform(0.35, 0.8))
             rj = sess.get(f"https://dream2000.com/en/products/{handle}.js", headers={"accept": "application/json"}, timeout=18)
             if rj.status_code in (403, 429):
                 break
             if rj.status_code != 200 or not (rj.text or "").strip().startswith("{"):
                 continue
-            prod = rj.json()
+            s_date, s_time = now_stamp()
+            prod = page_json(rj)
+            if not any(v.get("id") and str(v["id"]) not in known_ids for v in prod.get("variants") or []):
+                continue
             rh = sess.get(f"https://dream2000.com/en/products/{handle}", headers=headers, timeout=20)
             html_text = rh.text if rh.status_code == 200 else ""
             base_specs, highlights, rate, num_rates = _d2k_parse_specs(html_text, prod.get("description") or "")
@@ -313,7 +373,10 @@ def discover_and_enrich_dream2000(csv_path: Path, max_pages: int | None, max_new
             parent_sku = next((clean_text(v.get("sku")) for v in variants if v.get("sku")), handle)
 
             for idx_v, v in enumerate(variants):
-                vid = str(v.get("id") or f"{handle}_{idx_v}")
+                vid = str(v.get("id") or "")
+                if not vid or vid in known_ids:
+                    continue
+                known_ids.add(vid)
                 orig, curr, disc, save = finalize_pricing(
                     clean_price(v.get("compare_at_price"), from_cents=True),
                     clean_price(v.get("price"), from_cents=True),
@@ -372,13 +435,15 @@ def _dp_build_page_url(base_url: str, page: int, mode: str = "path") -> str:
 def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_new: int | None) -> int:
     df = pd.read_csv(csv_path, dtype={"variant_id": str, "sku": str, "parent_sku": str, "barcode": str})
     known = set(df["product_handle"].dropna().astype(str).str.lower())
-    sess = cffi_requests.Session(impersonate="chrome")
+    sess = DiscoverySession("dubaiphone", cffi_requests.Session(impersonate="chrome"))
     sess.cookies.update({"NEXT_LOCALE": "en"})
     headers = {"accept": "text/html,application/xhtml+xml,*/*", "accept-language": "en-US,en;q=0.9", "referer": "https://www.dubaiphone.net/en"}
 
     discovered: dict[str, dict[str, str]] = {}
     try:
         for tgt in DUBAIPHONE_TARGETS:
+            if sess.stopped:
+                break
             seen_cat = set()
             page = 1
             mode = "path"
@@ -387,7 +452,7 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
                     break
                 r = sess.get(_dp_build_page_url(tgt["url"], page, mode), headers=headers, timeout=22)
                 if r.status_code in (403, 429):
-                    raise RuntimeError(f"Dubai Phone HTTP {r.status_code}")
+                    break
                 if r.status_code != 200:
                     break
                 soup = BeautifulSoup(r.text, "lxml")
@@ -417,14 +482,16 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
             raise RuntimeError("No product handles found; check store access")
 
         new_rows = []
-        s_date, s_time = now_stamp()
         for handle, meta in new_items:
+            if sess.stopped:
+                break
             time.sleep(random.uniform(0.35, 0.75))
             r = sess.get(f"https://www.dubaiphone.net/en/shop/{handle}", headers=headers, timeout=22)
             if r.status_code in (403, 429):
                 break
             if r.status_code != 200:
                 continue
+            s_date, s_time = now_stamp()
             props = _extract_dubaiphone_rsc(r.text)
             if not isinstance(props, dict) or not isinstance(props.get("product"), dict):
                 continue
@@ -462,7 +529,7 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
 
                 for idx_v, (ck, raw_vid) in enumerate(vr["variantIdMap"].items()):
                     vid = str(raw_vid) if raw_vid is not None else ck
-                    orig, curr, disc, save = _dp_parse_price(price_map.get(ck), prod.get("price"))
+                    orig, curr, disc, save = _dp_parse_price(price_map.get(ck))
                     avail, in_stock = _dp_parse_stock(stock_map.get(ck), qty_map.get(ck), prod.get("inStock"))
                     attrs, color = {}, ""
                     for p_uid in ck.split("."):
@@ -524,7 +591,7 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
 def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int | None) -> int:
     df = pd.read_csv(csv_path, dtype={"sku": str, "parent_sku": str})
     known = set(df["sku"].dropna().astype(str).str.upper())
-    sess = cffi_requests.Session(impersonate="firefox")
+    sess = DiscoverySession("noon", cffi_requests.Session(impersonate="firefox"))
     headers = {
         "accept": "application/json, text/plain, */*", "accept-language": "en-US,en;q=0.9",
         "x-locale": "en-eg", "x-platform": "web", "x-cms": "v2",
@@ -535,6 +602,8 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
     blocks = 0
     try:
         for tgt in NOON_TARGETS:
+            if sess.stopped:
+                break
             if blocks >= 10:
                 print("[Noon] Discovery circuit breaker hit (blocked by WAF).")
                 break
@@ -554,7 +623,8 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                 if r.status_code != 200:
                     break
                 blocks = 0
-                hits = (r.json() or {}).get("hits") or []
+                payload = page_json(r)
+                hits = payload.get("hits") or []
                 if not hits:
                     break
                 for h in hits:
@@ -568,7 +638,7 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                             "subcategory": tgt["subcategory"],
                             "link": f"https://www.noon.com/egypt-en/{slug}/{sku}/p/" if slug else f"https://www.noon.com/egypt-en/{sku}/p/",
                         }
-                nb_pages = (r.json() or {}).get("nbPages") or page
+                nb_pages = payload.get("nbPages") or page
                 if page >= nb_pages:
                     break
                 page += 1
@@ -583,9 +653,8 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
         queue = deque((sku, meta, parents.get(sku, sku), False) for sku, meta in seed_items)
         seen_enrich = set(known) | {sku for sku, _ in seed_items}
         new_rows = []
-        s_date, s_time = now_stamp()
 
-        while queue and blocks < 15:
+        while queue and not sess.stopped and blocks < 15:
             sku, meta, parent_sku, is_var = queue.popleft()
             time.sleep(random.uniform(0.35, 0.8))
             api_path = _noon_api_path(meta.get("link", ""), sku)
@@ -595,19 +664,23 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                 continue
             if r.status_code != 200:
                 continue
-            prod = (r.json() or {}).get("product")
+            s_date, s_time = now_stamp()
+            prod = page_json(r).get("product")
             if not isinstance(prod, dict):
                 continue
 
             brand = clean_text(prod.get("brand") or prod.get("brand_name"))
             name = clean_text(prod.get("product_title") or prod.get("title"))
             variants = prod.get("variants") or []
-            mv = next((v for v in variants if isinstance(v, dict) and re.sub(r"-\d+$", "", str(v.get("sku", ""))).upper() == sku), variants[0] if variants else None)
-            offers = (mv.get("offers") if isinstance(mv, dict) and mv.get("offers") else prod.get("offers")) or []
+            mv = next((v for v in variants if isinstance(v, dict) and re.sub(r"-\d+$", "", str(v.get("sku", ""))).upper() == sku), None)
+            exact = re.sub(r"-\d+$", "", str(prod.get("sku") or "").strip()).upper() == sku
+            if not name or (not exact and mv is None):
+                continue
+            offers = (mv.get("offers") if mv else prod.get("offers")) or []
             first = next((o for o in offers if isinstance(o, dict) and o.get("offer_code") == prod.get("offer_code")), offers[0] if offers else None)
 
-            raw_p = clean_price(first.get("price")) if isinstance(first, dict) else clean_price(prod.get("price"))
-            raw_s = clean_price(first.get("sale_price")) if isinstance(first, dict) else clean_price(prod.get("sale_price"))
+            raw_p = clean_price(first.get("price")) if isinstance(first, dict) else clean_price((mv or prod).get("price"))
+            raw_s = clean_price(first.get("sale_price")) if isinstance(first, dict) else clean_price((mv or prod).get("sale_price"))
             curr = raw_s if raw_s is not None else raw_p
             orig = raw_p if (raw_p is not None and curr is not None and raw_p >= curr) else curr
             orig, curr, disc, save = finalize_pricing(orig, curr)
@@ -689,7 +762,7 @@ def _amz_parse_kv_table(table) -> dict[str, str]:
 def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: int | None) -> int:
     df = pd.read_csv(csv_path, dtype={"asin": str, "parent_asin": str})
     known = set(df["asin"].dropna().astype(str).str.upper())
-    sess = cffi_requests.Session(impersonate="chrome")
+    sess = DiscoverySession("amazon", cffi_requests.Session(impersonate="chrome"))
     headers = {"accept": "text/html,application/xhtml+xml,*/*", "accept-language": "en-US,en;q=0.9", "referer": "https://www.amazon.eg/-/en/"}
 
     discovered: dict[str, dict[str, str]] = {}
@@ -701,6 +774,8 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
             pass
 
         for tgt in AMAZON_TARGETS:
+            if sess.stopped:
+                break
             if blocks >= 8:
                 print("[Amazon] Discovery circuit breaker hit (throttled).")
                 break
@@ -723,6 +798,8 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
                         discovered[asin] = {"category": tgt["category"], "subcategory": tgt["subcategory"]}
                 nxt = soup.select_one("a.s-pagination-next:not(.s-pagination-disabled)")
                 next_url = urljoin("https://www.amazon.eg", nxt["href"]) if (nxt and nxt.get("href")) else None
+                if next_url and urlparse(next_url).hostname != "www.amazon.eg":
+                    next_url = None
                 page += 1
                 time.sleep(random.uniform(1.0, 2.0))
 
@@ -735,9 +812,8 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
         queue = deque((asin, meta, parents.get(asin, asin), False) for asin, meta in seed_items)
         seen_enrich = set(known) | {a for a, _ in seed_items}
         new_rows = []
-        s_date, s_time = now_stamp()
 
-        while queue and blocks < 12:
+        while queue and not sess.stopped and blocks < 12:
             asin, meta, parent_asin, is_var = queue.popleft()
             time.sleep(random.uniform(1.0, 2.0))
             r = sess.get(f"https://www.amazon.eg/-/en/dp/{asin}?th=1&psc=1", headers=headers, timeout=20)
@@ -747,6 +823,10 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
             blocks = 0
             html = r.text
             soup = BeautifulSoup(html, "lxml")
+            s_date, s_time = now_stamp()
+            selected = soup.select_one("input#ASIN, input[name=ASIN]")
+            if selected is None or str(selected.get("value", "")).strip().upper() != asin:
+                continue
             title_el = soup.select_one("#productTitle")
             if not title_el:
                 continue

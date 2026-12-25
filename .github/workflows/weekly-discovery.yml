@@ -1,6 +1,9 @@
 name: Weekly New-Product Discovery
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/weekly-discovery.yml']
   schedule:
     - cron: "15 6 * * 0"   # Sunday 06:15 UTC
   workflow_dispatch:
@@ -26,6 +29,9 @@ jobs:
   discover-new-products:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    env:
+      DH_DISCOVERY_SECONDS: ${{ github.event_name == 'push' && '240' || '14400' }}
+      DH_DISCOVERY_PAGES: ${{ github.event_name == 'push' && '1' || '0' }}
 
     steps:
       - name: Checkout repository
