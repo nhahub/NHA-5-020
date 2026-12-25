@@ -203,7 +203,42 @@ def scrape():
 
 
 def stage_only():
-    return os.environ.get("DH_STAGE_ONLY", "false").lower() == "true"
+    if os.getenv("GITHUB_EVENT_NAME") != "schedule" or os.getenv("MODE") != "daily":
+        return os.environ.get("DH_STAGE_ONLY", "false").lower() == "true"
+    # Freeze the decision across scrape and publish even when crossing midnight.
+    decision = DATA / "stage-only.json"
+    if not decision.exists():
+        prior = json.loads((DATA / "prior.json").read_text())
+        now = datetime.now(timezone.utc)
+        decision.write_text(json.dumps(not publication_due(prior, now)))
+    return json.loads(decision.read_text())
+
+
+def publication_due(prior, now):
+    if (now.hour, now.minute) < (2, 17):
+        return False
+    last = prior.get("last_signal_date")
+    if not last and not prior.get("pending"):
+        last = prior.get("batch", "")[:10]
+    return not last or last < now.date().isoformat()
+
+
+def flush_pending(client):
+    """Signal a validated, already collected snapshot without another store sweep."""
+    prepare(client)
+    prior = json.loads((DATA / "prior.json").read_text())
+    now = datetime.now(timezone.utc)
+    if not prior.get("pending") or not publication_due(prior, now):
+        print("No pending publication due.")
+        return
+    if prior["batch"][:10] != now.date().isoformat():
+        print("Waiting for today's first sweep.")
+        return
+    prior.update(pending=False, last_signal_date=now.date().isoformat())
+    manifest = json.dumps(prior).encode()
+    client.upload_blob(f"{ROOT}/ready/{prior['batch'].replace('/', '_')}.json", manifest, overwrite=True)
+    client.upload_blob(LATEST, manifest, overwrite=True)
+    print(f"Published {prior['batch']} from pending checkpoint")
 
 
 def publish(client):
@@ -225,7 +260,12 @@ def publish(client):
     checkpoints = []
     if last.get("pending"):
         checkpoints = [*last.get("checkpoints", []), {"batch": last["batch"], "files": last["files"]}]
-    manifest = json.dumps({"batch": batch, "files": meta, "pending": stage_only(),
+    last_signal = last.get("last_signal_date")
+    if not last_signal and not last.get("pending"):
+        last_signal = last.get("batch", "")[:10]
+    if not stage_only():
+        last_signal = stamp[:10]
+    manifest = json.dumps({"last_signal_date": last_signal, "batch": batch, "files": meta, "pending": stage_only(),
                            "checkpoints": checkpoints}).encode()
     if stage_only():
         client.upload_blob(LATEST, manifest, overwrite=True)
@@ -241,4 +281,4 @@ if __name__ == "__main__":
     if step == "scrape":
         scrape()
     else:
-        {"prepare": prepare, "publish": publish}[step](storage())
+        {"prepare": prepare, "publish": publish, "flush": flush_pending}[step](storage())

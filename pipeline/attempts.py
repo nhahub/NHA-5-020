@@ -34,7 +34,7 @@ class Attempts:
             return []
         def prior(task):
             return self.records.get(str(key(task)), [0, ""])
-        queue = [task for task in tasks if prior(task)[1] != "unavailable" or
+        queue = [task for task in tasks if prior(task)[1] not in ("unavailable", "not_found") or
                  now - prior(task)[0] >= 18 * 3600]
         return sorted(queue, key=lambda task: prior(task)[0])
 

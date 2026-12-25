@@ -6,7 +6,7 @@ on:
     paths: ['.github/workflows/daily-update.yml']
   schedule:
     - cron: "17 2 * * *"   # Daily publication
-    - cron: "17 8,14,20 * * *"   # Save partial progress only
+    - cron: "17 8,14,20 * * *"   # Catch up if daily publication was missed
   workflow_dispatch:
     inputs:
       stores:
@@ -51,10 +51,18 @@ jobs:
           tenant-id: 0bc92751-071a-4e2c-a48b-633206fef374
           allow-no-subscriptions: true
 
+      - name: Publish a due, validated checkpoint without repeating the scrape
+        if: github.event_name == 'push'
+        env:
+          MODE: daily
+        run: python pipeline/landing.py flush
+
       - name: Load the last complete snapshot or initial catalog
+        if: github.event_name != 'push'
         run: python pipeline/landing.py prepare
 
       - name: Run daily collection
+        if: github.event_name != 'push'
         id: collect
         env:
           MODE: daily

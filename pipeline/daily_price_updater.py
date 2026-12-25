@@ -583,6 +583,25 @@ def structured_offer(html, sku):
 noon_structured_offer = structured_offer
 
 
+def price_queue(journal, tasks, df):
+    """Reserve four of five slots for priced offers. Rotate both queues independently."""
+    queued = journal.queue(tasks, lambda task: task[1])
+    if not journal.enabled or "price_after_discount" not in df:
+        return queued
+    active, revisit = [], []
+    for task in queued:
+        idx, key, _ = task
+        status = journal.records.get(key, [0, ""])[1]
+        priced = clean_price(df.at[idx, "price_after_discount"]) is not None
+        bucket = active if priced and status not in ("unavailable", "not_found") else revisit
+        bucket.append(task)
+    result = []
+    for i in range(max(len(revisit), (len(active) + 3) // 4)):
+        result.extend(active[4*i:4*i+4])
+        result.extend(revisit[i:i+1])
+    return result
+
+
 def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_consec_blocks: int = 25) -> dict[str, int]:
     df = pd.read_csv(csv_path, dtype={"sku": str, "parent_sku": str})
     idxs = due_indices(df, limit)
@@ -590,7 +609,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
 
     journal = Attempts(csv_path.parent, "noon")
     due = len(tasks)
-    tasks = journal.queue(tasks, lambda task: task[1])
+    tasks = price_queue(journal, tasks, df)
     log(f"[Noon] Starting {len(tasks)} SKUs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
     headers = {
         "accept": "application/json, text/plain, */*",
@@ -629,7 +648,8 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
         api_path = _noon_api_path(link, sku)
         sess = get_sess()
 
-        for url in (f"https://www.noon.com/_svc/catalog/api/v3/u/{api_path}", f"https://www.noon.com/_svc/catalog/api/v3/u/{sku}/p/"):
+        for path in dict.fromkeys((api_path, f"{sku}/p/")):
+            url = f"https://www.noon.com/_svc/catalog/api/v3/u/{path}"
             for attempt in range(1, 3):
                 if stop_event.is_set() or time.time() >= deadline:
                     return idx, sku, "skipped", None
@@ -640,6 +660,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                         prod = data.get("product") if isinstance(data, dict) else None
                         if isinstance(prod, dict):
                             return idx, sku, "ok", prod
+                        break  # Do not repeat a successful but empty response.
                     elif r.status_code in (403, 429):
                         if r.status_code == 429:
                             journal.pause(r)
@@ -650,6 +671,8 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                 except Exception:
                     time.sleep(0.8 * attempt)
         # Only accept an offer for the exact SKU from its public product page.
+        if stop_event.is_set() or time.time() >= deadline:
+            return idx, sku, "skipped", None
         if urlparse(link).hostname == "www.noon.com" and link.startswith("https://"):
             try:
                 page = sess.get(link, timeout=15)
@@ -657,6 +680,8 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                     product = noon_structured_offer(page.text, sku)
                     if product:
                         return idx, sku, "ok", product
+                elif page.status_code in (404, 410):
+                    return idx, sku, "not_found", None
                 elif page.status_code in (403, 429):
                     if page.status_code == 429:
                         journal.pause(page)
@@ -702,15 +727,14 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                         seller = ""
                         avail = "In Stock" if prod.get("is_buyable") else "Out of Stock"
 
+                    if (first if isinstance(first, dict) else prod).get("is_buyable") is False:
+                        journal.note(sku, "unavailable")
+                        continue
                     curr = raw_s if raw_s is not None else raw_p
                     orig = raw_p if (raw_p is not None and curr is not None and raw_p >= curr) else curr
                     orig, curr, disc, save = finalize_pricing(orig, curr)
 
                     if curr is None:
-                        matched = mv is not None or str(prod.get("sku", "")).upper() == sku
-                        if matched and (first if isinstance(first, dict) else prod).get("is_buyable") is False:
-                            journal.note(sku, "unavailable")
-                            continue
                         journal.note(sku, "no_price")
                         failed += 1
                         continue
@@ -742,7 +766,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                     if consec_blocks >= max_consec_blocks:
                         log(f"[Noon] Circuit breaker triggered ({consec_blocks} consecutive blocks). Saving partial updates.")
                         stop_event.set()
-                elif status == "failed":
+                elif status in ("failed", "not_found"):
                     failed += 1
 
                 if n % 200 == 0 or n == len(tasks):
@@ -821,7 +845,7 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 1, ma
 
     journal = Attempts(csv_path.parent, "amazon")
     due = len(tasks)
-    tasks = journal.queue(tasks, lambda task: task[1])
+    tasks = price_queue(journal, tasks, df)
     log(f"[Amazon] Starting {len(tasks)} ASINs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
     headers = {
         "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -874,8 +898,8 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 1, ma
                         journal.pause(r)
                         stop_event.set()
                     return idx, "blocked", None
-                if r.status_code == 404:
-                    return idx, "failed", None
+                if r.status_code in (404, 410):
+                    return idx, "not_found", None
                 time.sleep(1.5 * attempt)
             except Exception:
                 time.sleep(1.0 * attempt)
@@ -1006,7 +1030,7 @@ def update_amazon(csv_path: Path, limit: int | None = None, workers: int = 1, ma
                     if consec_blocks >= max_consec_blocks:
                         log(f"[Amazon] Circuit breaker triggered ({consec_blocks} consecutive blocks). Saving partial updates.")
                         stop_event.set()
-                elif status == "failed":
+                elif status in ("failed", "not_found"):
                     failed += 1
 
                 if n % 100 == 0 or n == len(tasks):

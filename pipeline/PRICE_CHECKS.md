@@ -1,8 +1,8 @@
 # Price checks
 
-GitHub runs the daily workflow on main at 02:17, 08:17, 14:17 and 20:17 UTC. Scheduled starts can be delayed. A workflow edit on main starts a checkpoint sweep. The last three scheduled sweeps and the push sweep save raw snapshots only. The 02:17 sweep signals Databricks even if the only changes came from a previous checkpoint. Manual runs and weekly discovery can also publish. Jobs share a concurrency group.
+GitHub runs the daily workflow on main at 02:17, 08:17, 14:17 and 20:17 UTC. Scheduled starts can be delayed. The first scheduled sweep finishing at or after 02:17 UTC with new or pending data signals Databricks. Subsequent sweeps save progress for the next day. A workflow edit attempts to release an already collected, validated checkpoint from today if publication is due. Manual runs and weekly discovery can also publish. Jobs share a concurrency group.
 
-Each sweep prioritizes old data and skips prices checked within 18 hours. A store block or an unmatched variant leaves the previous observation in place. In Actions, the summary shows rolling 24-hour coverage. The website uses the UTC date of the Gold export because each published offer only includes a date.
+Amazon and Noon reserve one in five queue positions for offers without prices or previously unavailable pages while both queues have work. Each sweep prioritizes old data and skips prices checked within 18 hours. A store block or an unmatched variant leaves the previous observation in place. In Actions, the summary shows rolling 24-hour coverage. The website uses the UTC date of the Gold export because each published offer only includes a date.
 
 ## Optional merchant files
 

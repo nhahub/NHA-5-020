@@ -50,6 +50,52 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(landing.prices(landing.DATA/landing.FILES['dubaiphone'])[0][2],1200)
                 self.assertFalse(any("/ready/" in k for k in files))
 
+    def test_price_queue_reserves_rechecks(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(daily.os.environ,DH_SWEEP="1"):
+            book=daily.Attempts(Path(tmp),"noon")
+            df=pd.DataFrame({"price_after_discount":[None, None, 3, 4, 5, 6, 7]})
+            tasks=[(i,str(i),"") for i in range(7)]
+            result=daily.price_queue(book,tasks,df)
+            self.assertEqual([item[0] for item in result],[2,3,4,5,0,6,1])
+            book.note("2","not_found")
+            self.assertNotIn(tasks[2],daily.price_queue(book,tasks,df))
+
+    def test_noon_single_canonical_request_and_no_false_timestamp(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(daily.cffi_requests,"Session") as session, patch.object(daily.time,"sleep"):
+            path=Path(tmp)/"sample.csv"
+            path.write_text("sku,link,scrape_date,scrape_time,price_after_discount\nAB,https://www.noon.com/egypt-en/AB/p/,2026-11-25,10:00:00,3000\n")
+            session.return_value.get.side_effect=[Mock(status_code=404),Mock(status_code=410)]
+            self.assertEqual(daily.update_noon(path)["outcomes"]["not_found"],1)
+            self.assertEqual(session.return_value.get.call_count,2)
+            blocked=Mock(status_code=200)
+            blocked.json.return_value={"product":{"sku":"AB","price":3000,"is_buyable":False}}
+            session.return_value.get.side_effect=[blocked]
+            self.assertEqual(daily.update_noon(path)["outcomes"]["unavailable"],1)
+            self.assertEqual(pd.read_csv(path).scrape_date[0],"2026-11-25")
+
+    def test_flush_preserves_history_and_does_not_signal_twice(self):
+        import json
+        from datetime import datetime, timezone
+        now=datetime(2026,12,25,3,tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(landing,"DATA",Path(tmp)), patch.object(landing,"prepare"), patch.object(landing,"datetime") as clock:
+            clock.now.return_value=now
+            prior={"batch":"2026-12-25/014510-daily-1-1","pending":True,"checkpoints":[{"batch":"old"}]}
+            path=Path(tmp)/"prior.json"
+            path.write_text(json.dumps(prior))
+            client=Mock()
+            landing.flush_pending(client)
+            self.assertEqual(client.upload_blob.call_count,2)
+            self.assertIn("/ready/",client.upload_blob.call_args_list[0].args[0])
+            published=json.loads(client.upload_blob.call_args.args[1])
+            self.assertEqual(published["checkpoints"],prior["checkpoints"])
+            self.assertFalse(published["pending"])
+            self.assertFalse(landing.publication_due(published,now))
+            path.write_text(json.dumps(published))
+            landing.flush_pending(client)
+            self.assertEqual(client.upload_blob.call_count,2)
+            self.assertTrue(landing.publication_due(dict(published,pending=True),now.replace(day=26,hour=15)))
+            self.assertFalse(landing.publication_due(published,now.replace(day=26,hour=1)))
+
     def test_queue_remembers_checks_across_runners(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(daily.os.environ,DH_SWEEP="1"):
             book=daily.Attempts(Path(tmp),"amazon")
