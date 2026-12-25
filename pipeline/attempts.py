@@ -15,6 +15,7 @@ class Attempts:
         self.records = previous.get("records", {})
         self.resume_at = previous.get("resume_at", 0)
         self.current = {}
+        self.siblings = previous.get("siblings", {})
 
     def pause(self, response):
         raw = str(response.headers.get("Retry-After", ""))
@@ -51,5 +52,6 @@ class Attempts:
             self.path.write_text(json.dumps({
                 "records": {k: v for k, v in self.records.items() if time.time()-v[0] < 7*86400},
                 "resume_at": self.resume_at,
+                "siblings": {k: v for k, v in self.siblings.items() if time.time()-v[1] < 14*86400},
             }))
         return dict(counts)

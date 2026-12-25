@@ -26,3 +26,7 @@ Include the exact source name, store URL, product name, category, parent and var
 identifiers, stock, price and the attributes needed to identify each variant.
 The weekly import only adds unseen identifiers. Daily price updates use the smaller
 price file above. A missing file supplies no data and triggers no synthetic observations.
+
+Noon sibling IDs observed during successful daily queries are retained for up to
+14 days with the check records. Weekly discovery validates each new SKU against
+its own product response before importing it. A hint never updates a price.

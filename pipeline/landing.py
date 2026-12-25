@@ -68,14 +68,17 @@ def prepare(client):
             raise
         last = None
     (DATA / "prior.json").write_text(json.dumps(last or {}))
-    if os.getenv("DH_SWEEP"):
+    if os.getenv("DH_SWEEP") or os.getenv("MODE") == "weekly":
         try:
             state = json.loads(client.download_blob(f"{ROOT}/recent-checks.json").readall())
         except ResourceNotFoundError:
             state = {}
         for store in FILES:
             if store in state:
-                (DATA / f"{store}.checks").write_text(json.dumps(state[store]))
+                if os.getenv("MODE") == "weekly":
+                    (DATA / f"{store}.hints").write_text(json.dumps(state[store]))
+                else:
+                    (DATA / f"{store}.checks").write_text(json.dumps(state[store]))
     for store, name in FILES.items():
         path = DATA / name
         if last is None:

@@ -325,6 +325,26 @@ class PipelineTests(unittest.TestCase):
                 append_catalog(path,"dubaiphone",feed,now)
             self.assertEqual(path.read_bytes(),before)
 
+    def test_noon_sibling_requires_independent_weekly_confirmation(self):
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as tmp, patch.object(discovery.cffi_requests,"Session") as session, patch.object(discovery.time,"sleep"), patch.object(discovery,"NOON_TARGETS",[]), patch.dict(daily.os.environ,DH_SWEEP="1"):
+            root=Path(tmp)
+            path=root/"noon.csv"
+            row=dict(source="Noon",sku="A12345",parent_sku="A12345",category="Tablets",name="Tablet",link="https://www.noon.com/egypt-en/A12345/p/",price_after_discount=100,scrape_date="2020-01-01",scrape_time="00:00:00",availability="In Stock",price_source="api_v3")
+            pd.DataFrame([row],columns=discovery.NOON_29_COLS).to_csv(path,index=False)
+            def page(product):
+                return Mock(status_code=200,text="{}",**{"json.return_value":{"product":product}})
+            session.return_value.get.side_effect=[
+                page({"sku":"A12345","price":120,"is_buyable":True,"groups":[{"options":[{"sku":"B12345"}]}]}),
+                page({"sku":"B12345","price":240,"title":"Tablet Blue","is_buyable":True})]
+            daily.update_noon(path)
+            self.assertEqual(len(pd.read_csv(path)),1)
+            (root/"noon.hints").write_bytes((root/"noon.checks").read_bytes())
+            self.assertEqual(discovery.discover_and_enrich_noon(path,None,None),1)
+            data=pd.read_csv(path)
+            self.assertEqual(data.price_after_discount.tolist(),[120,240])
+            self.assertEqual(data.parent_sku.tolist(),["A12345","A12345"])
+
     def test_reject_empty_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             p = Path(folder) / "bad.csv"

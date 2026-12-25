@@ -608,6 +608,7 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
     tasks = [(i, str(df.at[i, "sku"]).strip().upper(), str(df.at[i, "link"] or "")) for i in idxs]
 
     journal = Attempts(csv_path.parent, "noon")
+    known_skus = set(df["sku"].astype(str).str.upper())
     due = len(tasks)
     tasks = price_queue(journal, tasks, df)
     log(f"[Noon] Starting {len(tasks)} SKUs ({workers} workers, {SOFT_DEADLINE_MINUTES}m soft cap)...")
@@ -706,6 +707,21 @@ def update_noon(csv_path: Path, limit: int | None = None, workers: int = 2, max_
                     mv = next((v for v in variants if isinstance(v, dict) and re.sub(r"-\d+$", "", str(v.get("sku", ""))).upper() == sku), None)
                     if mv is None and (variants or (prod.get("sku") and re.sub(r"-\d+$", "", str(prod["sku"])).upper() != sku)):
                         journal.note(sku, "mismatch")
+                        failed += 1
+                        continue
+                    exact = re.sub(r"-\d+$", "", str(prod.get("sku") or "")).upper() == sku
+                    if exact or mv is not None:
+                        # Hints never supply prices. The weekly job must verify the sibling independently.
+                        for group in prod.get("groups") or []:
+                            if not isinstance(group, dict):
+                                continue
+                            for option in group.get("options") or []:
+                                if isinstance(option, dict):
+                                    other = re.sub(r"-\d+$", "", str(option.get("sku") or "")).upper()
+                                    if other not in known_skus and re.fullmatch(r"[A-Z0-9]{5,48}", other):
+                                        journal.siblings[other] = [sku, int(time.time())]
+                    if mv is not None and not exact and not (isinstance(mv.get("offers"), list) and mv["offers"]):
+                        journal.note(sku, "no_price")
                         failed += 1
                         continue
                     offers = (mv.get("offers") if mv and isinstance(mv.get("offers"), list) else prod.get("offers")) or []

@@ -269,7 +269,9 @@ class DiscoverySession:
             result = self.session.get(url, **kwargs)
         except (cffi_requests.RequestsError, TimeoutError) as exc:
             print(f"::warning::{self.store} page skipped: {type(exc).__name__}")
-            result = SimpleNamespace(status_code=599, text="")
+            response = getattr(exc, "response", None)
+            code = getattr(response, "status_code", None)
+            result = SimpleNamespace(status_code=code if code and code >= 400 else 599, text="")
         if result.status_code != 200:
             self.missed += 1
         else:
@@ -591,6 +593,10 @@ def discover_and_enrich_dubaiphone(csv_path: Path, max_pages: int | None, max_ne
 def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int | None) -> int:
     df = pd.read_csv(csv_path, dtype={"sku": str, "parent_sku": str})
     known = set(df["sku"].dropna().astype(str).str.upper())
+    hints_path = csv_path.parent / "noon.hints"
+    state = json.loads(hints_path.read_text()) if hints_path.exists() else {}
+    if state.get("resume_at", 0) > time.time():
+        raise RuntimeError("Noon Retry-After is still active")
     sess = DiscoverySession("noon", cffi_requests.Session(impersonate="firefox"))
     headers = {
         "accept": "application/json, text/plain, */*", "accept-language": "en-US,en;q=0.9",
@@ -644,13 +650,25 @@ def discover_and_enrich_noon(csv_path: Path, max_pages: int | None, max_new: int
                 page += 1
                 time.sleep(random.uniform(0.4, 0.85))
 
-        seed_items = sorted(discovered.items(), key=lambda pair: pair[0] in known)[:max_new]
-        print(f"[Noon] Discovered {len(discovered)} listed SKUs (checking {len(seed_items)} + unseen variants).")
-        if not seed_items:
-            raise RuntimeError("No catalog items found; check store access")
-
         parents = dict(zip(df.sku, df.parent_sku.fillna(df.sku)))
-        queue = deque((sku, meta, parents.get(sku, sku), False) for sku, meta in seed_items)
+        index = {str(row.sku).upper():row for row in df.itertuples()}
+        hint_ids = set()
+        for sku, (parent, seen) in state.get("siblings", {}).items():
+            if sku in known or parent not in index or not re.fullmatch(r"[A-Z0-9]{5,48}", sku):
+                continue
+            if time.time() - seen > 14*86400:
+                continue
+            anchor = index[parent]
+            parents[sku] = parents.get(parent, parent)
+            hint_ids.add(sku)
+            discovered.setdefault(sku, {"category":anchor.category, "subcategory":clean_text(anchor.subcategory),
+                                       "link":f"https://www.noon.com/egypt-en/{sku}/p/"})
+        seed_items = sorted(discovered.items(), key=lambda pair: (pair[0] in known, pair[0] not in hint_ids))[:max_new]
+        print(f"[Noon] Discovered {len(discovered)} listed SKUs (checking {len(seed_items)} + unseen variants).")
+        if not seed_items or sess.stopped:
+            raise RuntimeError("No accessible catalog items; check store access")
+
+        queue = deque((sku, meta, parents.get(sku, sku), sku in hint_ids) for sku, meta in seed_items)
         seen_enrich = set(known) | {sku for sku, _ in seed_items}
         new_rows = []
 
@@ -805,8 +823,8 @@ def discover_and_enrich_amazon(csv_path: Path, max_pages: int | None, max_new: i
 
         seed_items = sorted(discovered.items(), key=lambda pair: pair[0] in known)[:max_new]
         print(f"[Amazon] Discovered {len(discovered)} listed ASINs (checking {len(seed_items)} + unseen variants).")
-        if not seed_items:
-            raise RuntimeError("No catalog items found; check store access")
+        if not seed_items or sess.stopped:
+            raise RuntimeError("No accessible catalog items; check store access")
 
         parents = dict(zip(df.asin, df.parent_asin.fillna(df.asin)))
         queue = deque((asin, meta, parents.get(asin, asin), False) for asin, meta in seed_items)
